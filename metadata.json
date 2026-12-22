@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Family Academic Management System",
+  "description": "Self-hosted home LAN platform for managing family academic accounts, relationships, and role-based access.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -1,8 +1,19 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment secrets
+.env
+.env.*
 !.env.example
+
+# TLS certificates and private keys
+certs/
+*.pem
+*.key
+*.crt
+*.p12

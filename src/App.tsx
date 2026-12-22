@@ -1,8 +1,314 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+import { Home, Link2, LogOut, ScrollText, User as UserIcon, Users } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AccountPanel } from './components/AccountPanel';
+import { AuditLogPanel } from './components/admin/AuditLogPanel';
+import { LinksPanel } from './components/admin/LinksPanel';
+import { UsersPanel } from './components/admin/UsersPanel';
+import { ChangePasswordView } from './components/ChangePasswordView';
+import { LoginView } from './components/LoginView';
+import { OfflineBanner } from './components/OfflineBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { RoleDashboard } from './components/RoleDashboard';
+import { ThemeToggle } from './components/ThemeToggle';
+import { useTheme } from './hooks/useTheme';
+import { ApiError, apiRequest } from './lib/api';
+import { formatRoleLabel } from './lib/format';
+import type { DashboardData, User } from './types';
+
+type AppTab = 'home' | 'users' | 'links' | 'audit' | 'account';
+
+interface NavItem {
+  id: AppTab;
+  label: string;
+  Icon: typeof Home;
+}
 
 export default function App() {
-  return <div></div>;
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
+  const [backendNotice, setBackendNotice] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+
+  const hydrateSession = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      const res = await apiRequest<{ user: User }>('/api/auth/me');
+      setUser(res.user);
+      setBackendUnavailable(false);
+      setBackendNotice(null);
+    } catch (err) {
+      setUser(null);
+      if (err instanceof ApiError && err.status === 0) {
+        setBackendUnavailable(true);
+        setBackendNotice(err.message);
+      } else {
+        setBackendUnavailable(false);
+        setBackendNotice(null);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const loadDashboard = useCallback(async () => {
+    setDashboardLoading(true);
+    setDashboardError(null);
+    try {
+      const data = await apiRequest<DashboardData>('/api/dashboard');
+      setDashboardData(data);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'PASSWORD_CHANGE_REQUIRED') {
+        setUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        setUser(null);
+        return;
+      }
+      setDashboardError(err instanceof ApiError ? err.message : 'Unable to load dashboard.');
+    } finally {
+      setDashboardLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void hydrateSession();
+  }, [hydrateSession]);
+
+  useEffect(() => {
+    if (user && !user.mustChangePassword) {
+      void loadDashboard();
+    } else {
+      setDashboardData(null);
+    }
+  }, [user, loadDashboard]);
+
+  const handleLogin = async (username: string, password: string) => {
+    const res = await apiRequest<{ user: User }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    setBackendUnavailable(false);
+    setBackendNotice(null);
+    setActiveTab('home');
+    setUser(res.user);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local auth state even if session already expired
+    }
+    setUser(null);
+    setDashboardData(null);
+    setActiveTab('home');
+  };
+
+  const handleChangePassword = async (currentPassword: string, newPassword: string) => {
+    const res = await apiRequest<{ user: User }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    setUser(res.user);
+  };
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-slate-50 dark:bg-[#0B1220]">
+        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Loading FAMS...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <>
+        <OfflineBanner />
+        <LoginView
+          onLogin={handleLogin}
+          backendUnavailable={backendUnavailable}
+          backendNotice={backendNotice}
+          themeMode={themeMode}
+          onThemeChange={setThemeMode}
+        />
+      </>
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <>
+        <OfflineBanner />
+        <ChangePasswordView
+          user={user}
+          forced
+          onChangePassword={handleChangePassword}
+          onLogout={handleLogout}
+        />
+      </>
+    );
+  }
+
+  const navItems: NavItem[] =
+    user.role === 'admin'
+      ? [
+          { id: 'home', label: 'Overview', Icon: Home },
+          { id: 'users', label: 'Users', Icon: Users },
+          { id: 'links', label: 'Links', Icon: Link2 },
+          { id: 'audit', label: 'Audit', Icon: ScrollText },
+          { id: 'account', label: 'Account', Icon: UserIcon },
+        ]
+      : [
+          { id: 'home', label: 'Overview', Icon: Home },
+          { id: 'account', label: 'Account', Icon: UserIcon },
+        ];
+
+  return (
+    <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1220] dark:text-slate-100">
+      <OfflineBanner />
+
+      <div className="flex flex-1">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white lg:dark:border-slate-800 lg:dark:bg-slate-900">
+          <div className="flex h-16 items-center border-b border-slate-100 px-6 dark:border-slate-800">
+            <span className="text-lg font-bold tracking-tight text-[#0F2942] dark:text-slate-100">
+              FAMS
+            </span>
+          </div>
+
+          <nav className="flex-1 space-y-1 p-4" aria-label="Main navigation">
+            {navItems.map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3.5 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-[#0F2942] text-white dark:bg-blue-500 dark:text-slate-950'
+                      : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="border-t border-slate-100 p-4 dark:border-slate-800">
+            <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {user.displayName}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {formatRoleLabel(user.role)} · @{user.username}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="mt-3 flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign out
+            </button>
+          </div>
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Compact Top Bar (<= 56px mobile) */}
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/90 px-4 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90 sm:px-6 lg:h-16">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="text-base font-bold tracking-tight text-[#0F2942] whitespace-nowrap shrink-0 lg:hidden dark:text-slate-100">
+                FAMS
+              </span>
+              <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline dark:text-slate-400">
+                {navItems.find((item) => item.id === activeTab)?.label ?? 'Overview'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton variant="header" />
+              <ThemeToggle mode={themeMode} onChange={setThemeMode} compact />
+            </div>
+          </header>
+
+          {/* Main Workspace */}
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 lg:pb-10 lg:pt-8">
+            {activeTab === 'home' && (
+              <RoleDashboard
+                data={dashboardData}
+                loading={dashboardLoading}
+                error={dashboardError}
+                onRetry={() => void loadDashboard()}
+                onNavigate={
+                  user.role === 'admin'
+                    ? (tab) => setActiveTab(tab)
+                    : undefined
+                }
+              />
+            )}
+
+            {activeTab === 'users' && user.role === 'admin' && (
+              <UsersPanel currentUser={user} onDataChanged={() => void loadDashboard()} />
+            )}
+
+            {activeTab === 'links' && user.role === 'admin' && (
+              <LinksPanel onDataChanged={() => void loadDashboard()} />
+            )}
+
+            {activeTab === 'audit' && user.role === 'admin' && <AuditLogPanel />}
+
+            {activeTab === 'account' && (
+              <AccountPanel
+                user={user}
+                themeMode={themeMode}
+                onThemeChange={setThemeMode}
+                onChangePassword={handleChangePassword}
+                onLogout={handleLogout}
+              />
+            )}
+          </main>
+        </div>
+      </div>
+
+      {/* Fixed Mobile Bottom Navigation (within 15% sticky viewport budget) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95"
+      >
+        <div
+          className={`grid h-16 items-center ${
+            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-2'
+          }`}
+        >
+          {navItems.map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-1 transition-colors ${
+                  active
+                    ? 'text-[#0F2942] dark:text-blue-400'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                <span className="text-[11px] font-medium leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
 }

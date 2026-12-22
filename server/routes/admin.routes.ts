@@ -1,0 +1,308 @@
+import { Router } from 'express';
+import type pg from 'pg';
+import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
+import {
+  getClientIp,
+  getUserAgent,
+  requireRole,
+  type createAuthMiddleware,
+} from '../middleware/auth.js';
+import {
+  listAuditLogs,
+  recordAuditEvent,
+  type AuditOutcome,
+} from '../modules/audit/audit.service.js';
+import {
+  createParentStudentLink,
+  createUser,
+  deleteParentStudentLink,
+  getUserById,
+  listParentStudentLinks,
+  listUsers,
+  resetUserPassword,
+  setUserActiveStatus,
+} from '../modules/users/users.service.js';
+
+const createUserSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9._-]{3,64}$/, 'Username must be 3-64 characters using letters, numbers, dots, underscores, or hyphens.'),
+  displayName: z.string().trim().min(1, 'Display name is required.').max(120),
+  role: z.enum(['admin', 'parent', 'student']),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(200),
+  mustChangePassword: z.boolean().optional().default(true),
+});
+
+const statusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+const resetPasswordSchema = z.object({
+  temporaryPassword: z.string().min(8, 'Temporary password must be at least 8 characters.').max(200),
+});
+
+const createLinkSchema = z.object({
+  parentId: z.string().uuid('Select a valid parent account.'),
+  studentId: z.string().uuid('Select a valid student account.'),
+  relationship: z.string().trim().min(1).max(40).optional().default('Parent'),
+});
+
+const uuidSchema = z.string().uuid();
+
+function isPgUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
+}
+
+export function createAdminRouter(
+  pool: pg.Pool,
+  requireAuth: ReturnType<typeof createAuthMiddleware>,
+): Router {
+  const router = Router();
+
+  router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(requireRole(pool, 'admin'));
+
+  router.get('/users', asyncHandler(async (req, res) => {
+    const roleRaw = typeof req.query.role === 'string' ? req.query.role : undefined;
+    const role = roleRaw === 'admin' || roleRaw === 'parent' || roleRaw === 'student' ? roleRaw : undefined;
+    const statusRaw = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const active = statusRaw === 'active' ? true : statusRaw === 'disabled' ? false : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+
+    const users = await listUsers(pool, { role, active, search });
+    res.status(200).json({ users });
+  }));
+
+  router.post('/users', asyncHandler(async (req, res) => {
+    const parsed = createUserSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid user details.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const user = await createUser(pool, parsed.data);
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: user.id,
+        action: 'admin.user_created',
+        outcome: 'success',
+        details: {
+          username: user.username,
+          role: user.role,
+          mustChangePassword: user.mustChangePassword,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(201).json({ user });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({ error: 'That username is already taken.', code: 'USERNAME_TAKEN' });
+        return;
+      }
+      throw err;
+    }
+  }));
+
+  router.patch('/users/:id/status', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid user ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = statusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'isActive boolean is required.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const targetId = idCheck.data;
+    if (targetId === req.auth!.user.id && !parsed.data.isActive) {
+      res.status(400).json({
+        error: 'You cannot disable your own administrator account.',
+        code: 'CANNOT_DISABLE_SELF',
+      });
+      return;
+    }
+
+    const result = await setUserActiveStatus(pool, targetId, parsed.data.isActive);
+    if (!result) {
+      res.status(404).json({ error: 'User not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: result.user.id,
+      action: parsed.data.isActive ? 'admin.user_reactivated' : 'admin.user_disabled',
+      outcome: 'success',
+      details: {
+        username: result.user.username,
+        revokedSessions: result.revokedSessions,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({ user: result.user, revokedSessions: result.revokedSessions });
+  }));
+
+  router.post('/users/:id/reset-password', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid user ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid password reset request.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const result = await resetUserPassword(pool, idCheck.data, parsed.data.temporaryPassword);
+    if (!result) {
+      res.status(404).json({ error: 'User not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: result.user.id,
+      action: 'admin.password_reset',
+      outcome: 'success',
+      details: {
+        username: result.user.username,
+        mustChangePassword: true,
+        revokedSessions: result.revokedSessions,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({
+      user: result.user,
+      revokedSessions: result.revokedSessions,
+    });
+  }));
+
+  router.get('/links', asyncHandler(async (_req, res) => {
+    const links = await listParentStudentLinks(pool);
+    res.status(200).json({ links });
+  }));
+
+  router.post('/links', asyncHandler(async (req, res) => {
+    const parsed = createLinkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid link payload.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const [parent, student] = await Promise.all([
+      getUserById(pool, parsed.data.parentId),
+      getUserById(pool, parsed.data.studentId),
+    ]);
+
+    if (!parent || parent.role !== 'parent') {
+      res.status(400).json({ error: 'Selected parent account must exist with the parent role.', code: 'INVALID_PARENT' });
+      return;
+    }
+    if (!student || student.role !== 'student') {
+      res.status(400).json({ error: 'Selected student account must exist with the student role.', code: 'INVALID_STUDENT' });
+      return;
+    }
+
+    try {
+      const link = await createParentStudentLink(
+        pool,
+        parent.id,
+        student.id,
+        parsed.data.relationship,
+      );
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: student.id,
+        action: 'admin.link_created',
+        outcome: 'success',
+        details: {
+          parentUsername: parent.username,
+          studentUsername: student.username,
+          relationship: link.relationship,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(201).json({ link });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({
+          error: 'This parent is already linked to that student.',
+          code: 'LINK_EXISTS',
+        });
+        return;
+      }
+      throw err;
+    }
+  }));
+
+  router.delete('/links/:id', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid link ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const removed = await deleteParentStudentLink(pool, idCheck.data);
+    if (!removed) {
+      res.status(404).json({ error: 'Family link not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: removed.studentId,
+      action: 'admin.link_removed',
+      outcome: 'success',
+      details: {
+        parentId: removed.parentId,
+        studentId: removed.studentId,
+        relationship: removed.relationship,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({ ok: true });
+  }));
+
+  router.get('/audit-logs', asyncHandler(async (req, res) => {
+    const limitRaw = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 25;
+    const offsetRaw = typeof req.query.offset === 'string' ? Number.parseInt(req.query.offset, 10) : 0;
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 25;
+    const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
+    const action = typeof req.query.action === 'string' ? req.query.action : undefined;
+    const outcomeRaw = typeof req.query.outcome === 'string' ? req.query.outcome : undefined;
+    const outcome: AuditOutcome | undefined =
+      outcomeRaw === 'success' || outcomeRaw === 'failure' || outcomeRaw === 'denied'
+        ? outcomeRaw
+        : undefined;
+    const query = typeof req.query.query === 'string' ? req.query.query : undefined;
+
+    const result = await listAuditLogs(pool, { limit, offset, action, outcome, query });
+    res.status(200).json({ ...result, limit, offset });
+  }));
+
+  return router;
+}

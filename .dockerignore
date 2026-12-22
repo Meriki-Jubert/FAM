@@ -1,0 +1,16 @@
+node_modules
+dist
+dist-server
+coverage
+certs
+*.pem
+*.key
+*.crt
+*.p12
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+*.log
+.DS_Store

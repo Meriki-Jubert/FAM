@@ -1,0 +1,109 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cookieParser from 'cookie-parser';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import type pg from 'pg';
+import { createAuthMiddleware, requireSameOrigin } from './middleware/auth.js';
+import { LoginRateLimiter } from './modules/auth/rateLimit.js';
+import { createAdminRouter } from './routes/admin.routes.js';
+import { createAuthRouter } from './routes/auth.routes.js';
+import { createDashboardRouter } from './routes/dashboard.routes.js';
+import { createHealthRouter } from './routes/health.routes.js';
+import { createStudentsRouter } from './routes/students.routes.js';
+
+export interface CreateAppOptions {
+  pool: pg.Pool;
+  staticDir: string;
+  sessionCookieName: string;
+  sessionTtlHours: number;
+  loginRateLimitWindowMs: number;
+  loginRateLimitMaxAttempts: number;
+}
+
+export function createApp(options: CreateAppOptions): express.Express {
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    );
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    next();
+  });
+
+  app.use(express.json({ limit: '64kb' }));
+  app.use(cookieParser());
+
+  // Health endpoint is accessible over LAN for container checks
+  app.use(createHealthRouter(options.pool));
+
+  // Protect cookie-authenticated state-changing requests against cross-origin forgery
+  app.use('/api', requireSameOrigin);
+
+  const requireAuth = createAuthMiddleware(options.pool, options.sessionCookieName);
+  const rateLimiter = new LoginRateLimiter(
+    options.loginRateLimitWindowMs,
+    options.loginRateLimitMaxAttempts,
+  );
+
+  app.use(
+    '/api/auth',
+    createAuthRouter({
+      pool: options.pool,
+      cookieName: options.sessionCookieName,
+      sessionTtlHours: options.sessionTtlHours,
+      rateLimiter,
+      requireAuth,
+    }),
+  );
+  app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth));
+  app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
+  app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.', code: 'NOT_FOUND' });
+  });
+
+  // Serve built React app and PWA assets locally (zero CDN)
+  if (fs.existsSync(options.staticDir)) {
+    app.use(
+      express.static(options.staticDir, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+
+    const indexHtml = path.join(options.staticDir, 'index.html');
+    app.get('*', (_req, res) => {
+      if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(indexHtml);
+      } else {
+        res.status(503).send('Frontend build not found. Run npm run build.');
+      }
+    });
+  }
+
+  // Centralized error handler without leaking stack traces
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Malformed JSON request body.', code: 'INVALID_JSON' });
+      return;
+    }
+    console.error('Unhandled server error:', err instanceof Error ? err.message : String(err));
+    res.status(500).json({ error: 'An internal server error occurred.', code: 'INTERNAL_ERROR' });
+  });
+
+  return app;
+}
