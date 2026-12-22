@@ -1,0 +1,1474 @@
+# Family Academic Management System (FAMS)
+
+> **Project specification and architectural blueprint**
+>
+> Status: Planning and specification  
+> Hosting environment: Self-hosted Linux server  
+> Primary network: Home LAN  
+> Development approach: AI-assisted development using Anti Gravity  
+> Architecture: Offline-first, modular monolith  
+> Document purpose: Define the product vision, functionality, architecture, data structure and deployment strategy before implementation.
+
+---
+
+# 1. Project Overview
+
+## 1.1 Introduction
+
+The Family Academic Management System (FAMS) is a self-hosted academic management and learning platform designed to help a family manage, monitor and improve the academic performance of its students.
+
+The platform will provide a central location for academic records, study management, learning resources, AI-powered assistance, academic tools and family engagement.
+
+It will be accessible through both web and mobile applications.
+
+The system will be hosted on a Linux server connected to the home network. The server will act as the central data and synchronisation point, while individual devices will maintain local data to support offline functionality.
+
+The application should not depend on a constant connection to the home server for everyday activities.
+
+## 1.2 Main Objectives
+
+- Centralise academic records for all participating students.
+- Allow parents to monitor academic progress and performance.
+- Help students organise their studies without enforcing rigid timetables.
+- Provide personalised AI-powered academic assistance.
+- Offer built-in and independently developed academic tools.
+- Introduce gamification to encourage healthy academic competition.
+- Support offline functionality across web and mobile clients.
+- Synchronise academic activities automatically when devices reconnect.
+- Provide meaningful academic alerts and achievement notifications.
+- Create an extensible platform where new tools and features can be added without redesigning the core application.
+
+## 1.3 Target Users
+
+### Parent
+
+The parent can:
+
+- View the academic performance of their children.
+- Access uploaded examination results.
+- Monitor GPA and academic trends.
+- View study activity and progress.
+- Receive important academic alerts.
+- View family leaderboards and achievements.
+- Use an AI-powered parent companion.
+- Receive spoken explanations and navigate the application using voice.
+
+### Student
+
+The student can:
+
+- Manage their academic profile.
+- View academic records and results.
+- Track GPA and course performance.
+- Record study sessions.
+- Receive adaptive study recommendations.
+- Use AI tutoring and revision assistance.
+- Upload learning materials and homework.
+- Complete quizzes and practice assessments.
+- Access built-in academic tools.
+- Upload and share independently developed tools.
+- Participate in family challenges and leaderboards.
+
+### Administrator
+
+The administrator manages:
+
+- User accounts and access.
+- Academic structures and grading configurations.
+- Family relationships.
+- System configuration.
+- Tool approvals and publication.
+- Permissions and security settings.
+
+---
+
+# 2. Core System Modules
+
+The application will be organised into eight primary modules.
+
+## 2.1 Academic Management
+
+Responsible for storing and managing academic information.
+
+### Features
+
+**Results management**
+- Upload examination result PDFs.
+- Organise results by student, institution, academic year and semester.
+- View and download previously uploaded documents.
+- Store extracted grades separately from original documents.
+- Verify extracted or manually entered grades before they become official records.
+
+**GPA management**
+- Calculate semester GPA.
+- Calculate cumulative GPA.
+- Track GPA changes over time.
+- Display course-level performance.
+- Support configurable grading scales.
+
+**Academic history**
+- Store previous academic terms.
+- Track completed courses.
+- Record repeated courses.
+- Preserve historical results.
+- Compare performance across semesters.
+
+**Grade targets**
+- Allow students to establish course-level targets.
+- Estimate marks required to reach particular targets when assessment information is available.
+- Track progress towards academic goals.
+
+## 2.2 Academic Intelligence and Analytics
+
+Provides useful interpretations of academic information.
+
+### Features
+
+- GPA trends.
+- Course performance comparisons.
+- Weakness detection.
+- Strength identification.
+- Academic improvement tracking.
+- Grade distribution.
+- Performance forecasts.
+- Academic risk indicators.
+- Course-specific recommendations.
+
+The system should recognise academic improvement relative to each student's previous performance, rather than focusing exclusively on absolute grades.
+
+Analytics should distinguish between verified academic results and AI-generated estimates.
+
+## 2.3 Study Management
+
+Provides tools for managing study activities.
+
+### Features
+
+**Focus timer**
+- Start and stop study sessions.
+- Associate sessions with courses.
+- Record completed study durations.
+- Support configurable focus intervals.
+- Store session history.
+- Support offline operation.
+
+**Study goals**
+- Daily and weekly study targets.
+- Course-specific study targets.
+- Study streaks.
+- Personal study records.
+
+**Revision management**
+- Revision checklists.
+- Topic tracking.
+- Flashcards.
+- Revision notes.
+- Examination countdowns.
+- Assignment tracking.
+
+**Study reports**
+- Daily study summaries.
+- Weekly and monthly reports.
+- Time spent per course.
+- Progress towards study goals.
+
+The application must distinguish between planned study time, recorded focus time and actual academic performance.
+
+## 2.4 Adaptive Study Planner
+
+The application must not rely exclusively on fixed timetables.
+
+Instead, it will use an adaptive recommendation system that suggests courses to study, appropriate study durations and suitable relaxation activities based on the student's circumstances.
+
+### Daily information
+
+The student provides or confirms:
+
+- Time they left home for school.
+- Time they returned home.
+- Current energy level.
+- Whether the day was particularly demanding.
+- Upcoming assignments and examinations.
+- Personal commitments.
+- Optional information about available free time.
+
+Regular departure and return times can be saved as defaults to reduce repeated input.
+
+### Recommendation inputs
+
+The planner considers:
+
+- Time spent away from home.
+- Estimated daily workload.
+- Available study time.
+- Course performance.
+- Upcoming examinations.
+- Academic targets.
+- Previous study sessions.
+- Quiz performance.
+- Student energy level.
+- Personal activity preferences.
+- Rest and sleep requirements.
+
+### Recommendation output
+
+Each recommendation should contain:
+
+- Course or suggested activity.
+- Recommended duration.
+- Priority level.
+- Reason for the recommendation.
+- Optional suggested starting time.
+- Accept, postpone or dismiss controls.
+
+### Example
+
+A student returns home after a demanding school day.
+
+The system identifies that Chemistry needs attention and that Mathematics has an upcoming examination.
+
+It might recommend:
+
+1. A recovery period after school.
+2. A focused Chemistry revision session.
+3. A Mathematics practice session.
+4. Relaxation afterwards.
+
+If the student returns home much later than usual or reports exhaustion, the system should reduce the suggested workload.
+
+### Relaxation recommendations
+
+The system can suggest:
+
+- Sleep or a nap when appropriate.
+- Watching a movie or an episode of a series.
+- Listening to music.
+- Playing games.
+- Taking a walk.
+- Spending time with family.
+- Creative activities.
+- Other activities selected by the student.
+
+The planner must not treat sleep as leftover time or encourage unhealthy study schedules.
+
+### Adaptation
+
+Students can accept, postpone or dismiss recommendations.
+
+Their feedback should help improve future suggestions.
+
+The system should avoid repeatedly recommending activities that students consistently reject.
+
+The scheduling engine should use measurable rules to determine priorities and available time. AI can help explain recommendations and personalise their presentation.
+
+## 2.5 Family League and Gamification
+
+A family-wide competition system designed to encourage consistency, improvement and healthy academic engagement.
+
+### Leaderboards
+
+- GPA Champion.
+- Study Champion.
+- Consistency Champion.
+- Improvement Champion.
+- Revision Champion.
+- Target Crusher.
+- Course Champion.
+
+### Achievements
+
+- Study streaks.
+- Personal records.
+- Weekly milestones.
+- Academic improvements.
+- Completed challenges.
+- Revision achievements.
+
+### Challenges
+
+Examples:
+
+- Weekly study challenge.
+- Five-day consistency challenge.
+- Academic comeback challenge.
+- Revision race.
+- Course-specific challenges.
+
+### Fairness
+
+- Study-time rankings should use recorded and validated sessions.
+- GPA comparisons should respect grading scales.
+- Improvement awards should consider individual progress.
+- The system must not reward excessive study hours at the expense of rest.
+- Private academic conversations must not automatically become public leaderboard information.
+
+## 2.6 AI Companions
+
+The system will provide two specialised AI assistants using shared AI infrastructure.
+
+### Student Companion
+
+The Student Companion acts as a personal academic tutor.
+
+It can access relevant information from the assigned student's account, subject to backend permissions.
+
+#### Academic awareness
+
+- Academic results.
+- GPA history.
+- Course information.
+- Study sessions.
+- Quiz performance.
+- Academic targets.
+- Learning materials.
+
+#### Tutoring
+
+- Explain academic concepts.
+- Answer questions.
+- Provide step-by-step solutions.
+- Help with assignments.
+- Generate revision plans.
+- Identify knowledge gaps.
+
+#### Document and image understanding
+
+Students can upload:
+
+- Lecture notes.
+- PDFs.
+- Images of homework.
+- Handwritten exercises.
+- Diagrams.
+- Screenshots of academic questions.
+
+The AI can analyse these materials and provide explanations.
+
+#### Study Room
+
+Students can upload learning materials and use AI to generate quizzes.
+
+Quiz modes include:
+
+- Quick test.
+- Standard test.
+- Timed examination.
+- Weakness-focused assessment.
+- Flashcards.
+- Oral questioning.
+
+Quiz attempts should be recorded with scores, answers, explanations and completion dates.
+
+Practice assessments must remain distinct from official examination results.
+
+#### Mistake Analysis
+
+After an assessment, the AI should identify:
+
+- Incorrect answers.
+- Misunderstood concepts.
+- Recurring mistakes.
+- Topics requiring revision.
+- Changes in performance across attempts.
+
+#### Homework assistance
+
+Three response styles:
+
+1. Teach me: Explain the concept without immediately providing the answer.
+2. Guide me: Provide hints and help the student solve the problem.
+3. Show me: Provide a complete worked solution with explanations.
+
+#### Discipline-specific recommendations
+
+The AI can recommend useful academic software based on the student's discipline and courses.
+
+Examples:
+
+**Software Engineering**
+- VS Code.
+- Git and GitHub.
+- Draw.io.
+- Postman.
+- Figma.
+- Database modelling tools.
+
+**Mechanical Engineering**
+- AutoCAD.
+- SolidWorks.
+- Fusion.
+- MATLAB.
+- ANSYS.
+
+**Biomedical Science**
+- ImageJ/Fiji.
+- BLAST.
+- PubMed.
+- Zotero.
+- BioRender.
+
+Recommendations should identify the purpose, relevant course, official website and whether a tool is free, paid or offers student access.
+
+The student must approve sharing recommendations with the parent before the parent receives them.
+
+### Parent Companion
+
+The Parent Companion acts as an academic guide and application assistant.
+
+#### Academic explanations
+
+The parent can ask questions such as:
+
+- How are the students performing?
+- Which courses need attention?
+- Has anyone improved their GPA?
+- How much time did each student spend studying?
+- What academic concerns should I pay attention to?
+
+The assistant should retrieve authorised records and explain the information in ordinary language.
+
+#### Voice functionality
+
+Three capabilities:
+
+1. Voice navigation.
+2. Voice narration of reports and results.
+3. Voice conversations with the assistant.
+
+Additional settings:
+- Adjustable speech speed.
+- Language preferences.
+- Text alternatives.
+- Confirmation for sensitive actions.
+
+### Shared AI infrastructure
+
+The two companions should use a central AI service with separate roles, context and permissions.
+
+The AI must access information through controlled backend services rather than unrestricted database access.
+
+Cloud AI may be used for demanding reasoning, image analysis and speech capabilities.
+
+AI interactions that require cloud services will not be fully functional offline unless a local model is introduced later.
+
+## 2.7 Academic Tool Ecosystem
+
+A modular system for built-in and independently developed academic tools.
+
+The goal is to allow students to complete as many academic activities as possible without constantly switching between external platforms.
+
+### Built-in tools
+
+The initial application should include:
+
+- Scientific calculator.
+- Basic calculator.
+- Notes editor.
+- Flashcards.
+- Revision tools.
+- PDF viewer.
+- Equation tools.
+- Study timer.
+- Basic diagramming tools where practical.
+
+### Discipline-specific tools
+
+Possible additions:
+
+**Software Engineering**
+- UML designer.
+- Flowchart editor.
+- ER diagram designer.
+- JSON formatter.
+- API testing utilities.
+
+**Mechanical Engineering**
+- Technical drawing tools.
+- Engineering calculators.
+- Unit converters.
+- Design utilities.
+
+**Biomedical Science**
+- Scientific reference utilities.
+- Biological image analysis tools.
+- Laboratory calculation utilities.
+
+### Independent tool development
+
+Tools should be developed separately from the main application.
+
+A completed tool can be packaged and uploaded to FAMS without requiring the entire application to be rebuilt.
+
+The existing offline HTML drawing tool created by the user's teacher is an initial candidate for integration.
+
+### Tool submission workflow
+
+1. Develop the tool independently.
+2. Test it outside FAMS.
+3. Package its files.
+4. Upload the package.
+5. Validate the package.
+6. Review permissions and security.
+7. Approve and publish.
+8. Make the tool available in the Tool Centre.
+9. Synchronise the published version to connected devices.
+
+### Tool visibility
+
+- Private: Only the creator can use the tool.
+- Family: Available to authorised family members.
+- Public: Reserved for possible future expansion.
+
+Initial implementation should support Private and Family visibility.
+
+### Tool package format
+
+A standard package should contain:
+
+```text
+tool-name/
+├── manifest.json
+├── index.html
+├── styles/
+├── scripts/
+├── assets/
+└── README.md
+```
+
+The manifest should identify:
+
+- Tool ID.
+- Name.
+- Description.
+- Version.
+- Category.
+- Supported disciplines.
+- Entry point.
+- Requested permissions.
+- Offline support.
+- Visibility.
+
+### Tool security
+
+Uploaded tools contain executable code and must not be trusted automatically.
+
+Requirements:
+
+- Sandboxed execution.
+- Restricted permissions.
+- No unrestricted database access.
+- No direct access to authentication tokens.
+- Package size limits.
+- Validation before publication.
+- Version management.
+- Rollback support.
+- Controlled communication with the main application.
+- Restricted network access.
+
+Tools should interact with FAMS through a documented, limited integration interface.
+
+### Tool versioning
+
+A tool's published version must be independent of the student's saved projects.
+
+Updating a tool should not automatically delete or overwrite existing projects.
+
+## 2.8 Notifications and Monitoring
+
+The system should generate notifications for important academic events.
+
+### Negative or concern-based alerts
+
+- Significant decline in study activity.
+- Study targets repeatedly missed.
+- Significant GPA decline.
+- Repeated poor performance in a course.
+- Academic risk indicators.
+
+### Positive alerts
+
+- Significant GPA improvement.
+- Increased study consistency.
+- Study goals achieved.
+- Exceptional study progress.
+- Quiz performance improvement.
+- Academic milestones.
+
+### Monitoring logic
+
+The Academic Monitoring Engine should use measurable rules to detect events.
+
+AI should help explain the event, not independently determine whether an academic threshold has been crossed.
+
+Monitoring rules should support:
+
+- Configurable thresholds.
+- Severity levels.
+- Alert cooldown periods.
+- Duplicate-alert prevention.
+- Historical comparisons.
+- Notification preferences.
+
+Parents should receive important alerts directly when the defined monitoring conditions are met.
+
+---
+
+# 3. Offline-First Architecture
+
+## 3.1 Architectural Principle
+
+The Linux server is the central synchronisation and storage point, not a mandatory dependency for every user activity.
+
+Individual devices should maintain local data so that supported features continue working without a connection to the home server.
+
+When connectivity returns, changes should synchronise automatically.
+
+## 3.2 Offline Feature Support
+
+| Feature | Offline support |
+|---|---|
+| Calculator | Full |
+| Cached academic tools | Full |
+| Drawing tools | Full |
+| Local notes | Full |
+| Downloaded revision materials | Full |
+| Flashcards | Full |
+| Focus timer | Full |
+| Local study history | Full |
+| Previously downloaded results | Read-only |
+| Cached academic reports | Read-only |
+| Previously downloaded quizzes | Full |
+| Study recommendations | Based on cached data |
+| Cloud AI assistance | Unavailable without AI connectivity |
+| Parent live monitoring | Requires server connection |
+| Cross-device synchronisation | Requires server connection |
+
+## 3.3 Client Storage
+
+**Web application**
+- IndexedDB for structured local data.
+- Service Worker for caching and offline application resources.
+
+**Mobile application**
+- SQLite for local structured data.
+- Local file storage for downloaded resources.
+- Background synchronisation where supported.
+
+## 3.4 Synchronisation Engine
+
+The synchronisation engine manages communication between local devices and the central server.
+
+### Responsibilities
+
+1. Detect local changes.
+2. Store changes in a pending queue.
+3. Detect server availability.
+4. Upload pending records.
+5. Download remote changes.
+6. Resolve conflicts.
+7. Confirm successful synchronisation.
+8. Retry failed operations.
+
+### Data integrity
+
+Requirements:
+
+- Unique IDs for locally created records.
+- Version numbers.
+- Modification timestamps.
+- Idempotent upload operations.
+- Duplicate prevention.
+- Conflict detection.
+- Server-side validation.
+
+Independent changes should merge automatically where safe.
+
+Conflicting edits should be presented for resolution rather than silently overwriting information.
+
+Official academic records must not be silently modified through offline synchronisation.
+
+---
+
+# 4. System Architecture
+
+## 4.1 Architectural Style
+
+The application will use a **modular monolith**.
+
+The backend will be one deployable application divided into clearly separated functional modules.
+
+This approach reduces deployment complexity while keeping the system extensible.
+
+Individual backend modules do not need separate containers unless future requirements justify that separation.
+
+## 4.2 Proposed Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Web frontend | React + TypeScript |
+| Mobile frontend | React Native + Expo |
+| Web styling | Tailwind CSS |
+| Mobile styling | NativeWind or equivalent |
+| Backend | Node.js + Express + TypeScript |
+| Central database | PostgreSQL |
+| Web local storage | IndexedDB |
+| Mobile local storage | SQLite |
+| Document storage | Linux persistent filesystem |
+| Real-time updates | Socket.IO |
+| Background processing | Node.js worker |
+| AI integration | External AI provider APIs |
+| Containerisation | Docker + Docker Compose |
+| Web server | Direct application port exposure |
+| HTTPS | Optional initial deployment decision, subject to browser feature requirements |
+
+## 4.3 Proposed Repository Structure
+
+```text
+fams/
+│
+├── apps/
+│   ├── web/
+│   ├── mobile/
+│   └── server/
+│
+├── packages/
+│   ├── shared-types/
+│   ├── validation/
+│   └── api-client/
+│
+├── tools/
+│   ├── built-in/
+│   ├── engineering/
+│   ├── software-engineering/
+│   └── biomedical/
+│
+├── infrastructure/
+│   ├── docker/
+│   ├── database/
+│   └── deployment/
+│
+├── storage/
+│   ├── results/
+│   ├── notes/
+│   ├── uploads/
+│   ├── tool-packages/
+│   └── tool-projects/
+│
+├── docker-compose.yml
+├── .env.example
+└── README.md
+```
+
+This is a proposed monorepo structure. Exact package organisation may be refined during implementation.
+
+---
+
+# 5. High-Level Architecture Diagram
+
+```mermaid
+flowchart TB
+    subgraph Clients["Client Applications"]
+        WEB["React Web App"]
+        MOBILE["React Native Mobile App"]
+    end
+
+    subgraph Local["Offline Client Layer"]
+        WEBDB["IndexedDB"]
+        MOBDB["SQLite"]
+        CACHE["Cached Tools and Resources"]
+        SYNCQ["Pending Sync Queue"]
+    end
+
+    subgraph Server["Linux Home Server"]
+        API["Backend API"]
+        AUTH["Authentication and Permissions"]
+        SYNC["Synchronisation Engine"]
+
+        subgraph Modules["Application Modules"]
+            ACAD["Academic Management"]
+            PLAN["Adaptive Study Planner"]
+            AI["AI Orchestration"]
+            TOOLS["Tool Registry"]
+            MON["Academic Monitoring"]
+            STUDY["Study Management"]
+        end
+
+        DB[("PostgreSQL")]
+        FILES[("Persistent File Storage")]
+        WORKER["Background Worker"]
+    end
+
+    AIAPI["External AI Provider"]
+
+    WEB --> WEBDB
+    MOBILE --> MOBDB
+    WEB --> CACHE
+    MOBILE --> CACHE
+
+    WEBDB --> SYNCQ
+    MOBDB --> SYNCQ
+
+    SYNCQ <--> SYNC
+    WEB --> API
+    MOBILE --> API
+
+    API --> AUTH
+    API --> ACAD
+    API --> PLAN
+    API --> AI
+    API --> TOOLS
+    API --> MON
+    API --> STUDY
+
+    ACAD --> DB
+    PLAN --> DB
+    STUDY --> DB
+    MON --> DB
+    TOOLS --> FILES
+
+    AI --> AIAPI
+    WORKER --> DB
+    WORKER --> FILES
+```
+
+---
+
+# 6. Use Case Diagram
+
+```mermaid
+flowchart TB
+    STUDENT["Student"]
+    PARENT["Parent"]
+    ADMIN["Administrator"]
+    AI["AI Service"]
+    NOTIFY["Notification Service"]
+
+    subgraph FAMS["Family Academic Management System"]
+        U1["View Academic Results"]
+        U2["View GPA and History"]
+        U3["Upload Results"]
+        U4["View Performance Analytics"]
+
+        U5["Start Study Session"]
+        U6["Manage Study Goals"]
+        U7["Receive Adaptive Suggestions"]
+        U8["Complete AI Quiz"]
+
+        U9["Use Student Companion"]
+        U10["Upload Study Materials"]
+        U11["Analyse Homework Images"]
+        U12["Generate Revision Questions"]
+
+        U13["Use Parent Companion"]
+        U14["Voice Navigation"]
+        U15["Narrate Academic Reports"]
+
+        U16["Open Academic Tools"]
+        U17["Upload and Publish Tools"]
+        U18["Save Tool Projects"]
+
+        U19["View Family Dashboard"]
+        U20["Receive Academic Alerts"]
+        U21["Receive Achievement Alerts"]
+        U22["Manage Permissions"]
+
+        U23["Manage Accounts"]
+        U24["Configure Academic Structure"]
+        U25["Manage Tool Registry"]
+    end
+
+    STUDENT --> U1
+    STUDENT --> U2
+    STUDENT --> U5
+    STUDENT --> U6
+    STUDENT --> U7
+    STUDENT --> U8
+    STUDENT --> U9
+    STUDENT --> U10
+    STUDENT --> U11
+    STUDENT --> U12
+    STUDENT --> U16
+    STUDENT --> U17
+    STUDENT --> U18
+    STUDENT --> U22
+
+    PARENT --> U1
+    PARENT --> U2
+    PARENT --> U3
+    PARENT --> U4
+    PARENT --> U13
+    PARENT --> U14
+    PARENT --> U15
+    PARENT --> U19
+    PARENT --> U20
+    PARENT --> U21
+    PARENT --> U22
+
+    ADMIN --> U23
+    ADMIN --> U24
+    ADMIN --> U25
+
+    AI --> U9
+    AI --> U11
+    AI --> U12
+    AI --> U13
+    AI --> U7
+
+    NOTIFY --> U20
+    NOTIFY --> U21
+```
+
+---
+
+# 7. Conceptual Class Diagram
+
+The following diagram represents the main domain entities and their relationships.
+
+```mermaid
+classDiagram
+    class User {
+        +UUID id
+        +String fullName
+        +String email
+        +String passwordHash
+        +String status
+        +DateTime createdAt
+    }
+
+    class Parent {
+        +String preferredLanguage
+        +String voicePreference
+    }
+
+    class Student {
+        +String studentNumber
+        +String academicLevel
+        +String discipline
+    }
+
+    class ParentStudentLink {
+        +UUID id
+        +String relationship
+        +Boolean active
+    }
+
+    class AcademicProgram {
+        +UUID id
+        +String name
+        +String institution
+        +String gradingScale
+    }
+
+    class AcademicTerm {
+        +UUID id
+        +String name
+        +Date startDate
+        +Date endDate
+    }
+
+    class Course {
+        +UUID id
+        +String courseCode
+        +String courseName
+        +Float creditUnits
+    }
+
+    class Enrollment {
+        +UUID id
+        +String status
+    }
+
+    class AcademicResult {
+        +UUID id
+        +Float score
+        +String grade
+        +Float gradePoint
+        +Boolean verified
+    }
+
+    class StudySession {
+        +UUID id
+        +DateTime startTime
+        +DateTime endTime
+        +Integer durationMinutes
+    }
+
+    class StudyGoal {
+        +UUID id
+        +Integer targetMinutes
+        +String period
+    }
+
+    class DailyCheckIn {
+        +UUID id
+        +Time departureTime
+        +Time returnTime
+        +String energyLevel
+        +String workloadLevel
+    }
+
+    class StudyRecommendation {
+        +UUID id
+        +String recommendation
+        +Integer durationMinutes
+        +String priority
+        +String status
+    }
+
+    class ActivityRecommendation {
+        +UUID id
+        +String activityType
+        +Integer durationMinutes
+    }
+
+    class Quiz {
+        +UUID id
+        +String title
+        +String quizType
+    }
+
+    class QuizAttempt {
+        +UUID id
+        +Float score
+        +DateTime completedAt
+    }
+
+    class LearningResource {
+        +UUID id
+        +String title
+        +String resourceType
+        +String filePath
+    }
+
+    class AcademicTool {
+        +UUID id
+        +String name
+        +String category
+    }
+
+    class ToolPackage {
+        +UUID id
+        +String packagePath
+        +String visibility
+        +String approvalStatus
+    }
+
+    class ToolVersion {
+        +UUID id
+        +String version
+        +DateTime publishedAt
+    }
+
+    class ToolProject {
+        +UUID id
+        +String projectName
+        +String savedDataPath
+    }
+
+    class PermissionGrant {
+        +UUID id
+        +String permissionType
+        +Boolean granted
+    }
+
+    class AIConversation {
+        +UUID id
+        +String assistantType
+        +DateTime createdAt
+    }
+
+    class AIMessage {
+        +UUID id
+        +String role
+        +String content
+    }
+
+    class AcademicAlert {
+        +UUID id
+        +String alertType
+        +String severity
+        +String description
+    }
+
+    class Notification {
+        +UUID id
+        +String title
+        +String message
+        +String deliveryStatus
+    }
+
+    class SyncRecord {
+        +UUID id
+        +String operationType
+        +String syncStatus
+        +DateTime modifiedAt
+    }
+
+    User <|-- Parent
+    User <|-- Student
+
+    Parent "1" -- "0..*" ParentStudentLink
+    Student "1" -- "0..*" ParentStudentLink
+
+    Student --> AcademicProgram
+    AcademicProgram --> AcademicTerm
+    AcademicProgram --> Course
+
+    Student --> Enrollment
+    Course --> Enrollment
+    AcademicTerm --> Enrollment
+    Enrollment --> AcademicResult
+
+    Student --> StudySession
+    Student --> StudyGoal
+    Student --> DailyCheckIn
+    DailyCheckIn --> StudyRecommendation
+    StudyRecommendation --> ActivityRecommendation
+
+    Course --> StudySession
+    Course --> Quiz
+    Quiz --> QuizAttempt
+    Student --> QuizAttempt
+    Course --> LearningResource
+
+    AcademicTool --> ToolPackage
+    ToolPackage --> ToolVersion
+    AcademicTool --> ToolProject
+    Student --> ToolProject
+
+    User --> PermissionGrant
+    User --> AIConversation
+    AIConversation --> AIMessage
+
+    Student --> AcademicAlert
+    AcademicAlert --> Notification
+    User --> Notification
+
+    User --> SyncRecord
+```
+
+---
+
+# 8. Deployment Architecture
+
+## 8.1 Hosting Approach
+
+The application will be hosted on the existing Linux server.
+
+Docker Compose will manage the application containers.
+
+The system will expose application ports directly on the home network.
+
+A reverse proxy is not part of the initial deployment plan.
+
+Remote access is not a requirement for the initial version. Access will primarily occur through the home LAN.
+
+## 8.2 Proposed Docker Services
+
+| Service | Responsibility |
+|---|---|
+| `web` | Serves the React web application |
+| `api` | Runs the Express backend |
+| `worker` | Executes background tasks |
+| `database` | PostgreSQL database |
+
+Additional services may be introduced later if needed.
+
+## 8.3 Deployment Diagram
+
+```mermaid
+flowchart TB
+    subgraph LAN["Home Network"]
+        STUDENT["Student Phone / Computer"]
+        PARENT["Parent Phone / Computer"]
+
+        subgraph LINUX["Linux Home Server"]
+            subgraph DOCKER["Docker Engine / Compose"]
+                WEB["Web Application"]
+                API["Express API"]
+                WORKER["Background Worker"]
+                DB[("PostgreSQL")]
+            end
+
+            FILES[("Persistent File Storage")]
+        end
+    end
+
+    AI["External AI Provider"]
+
+    STUDENT -->|"Direct application port"| WEB
+    PARENT -->|"Direct application port"| WEB
+
+    STUDENT -->|"API requests"| API
+    PARENT -->|"API requests"| API
+
+    WEB --> API
+    API --> DB
+    API --> FILES
+    WORKER --> DB
+    WORKER --> FILES
+
+    API -->|"Outbound API requests"| AI
+    WORKER -->|"AI processing"| AI
+```
+
+## 8.4 HTTP and HTTPS Considerations
+
+The initial deployment will avoid introducing a reverse proxy solely for HTTPS.
+
+Direct port exposure is acceptable for the intended LAN environment.
+
+However, browser security requirements must be considered:
+
+- Native mobile applications can use local SQLite without requiring HTTPS.
+- Browser-based offline caching through service workers generally requires a secure context.
+- PWA installation and web push functionality have secure-origin requirements.
+- HTTPS can be introduced directly through the application server if required, without necessarily introducing a reverse proxy.
+
+The final protocol and certificate strategy should be decided during implementation.
+
+The database and internal management services must not be exposed unnecessarily.
+
+## 8.5 Persistent Storage
+
+Uploaded files and user-created projects must survive container replacement.
+
+Persistent storage should include:
+
+```text
+fams-data/
+├── results/
+├── study-materials/
+├── notes/
+├── uploads/
+├── tool-packages/
+├── tool-projects/
+└── backups/
+```
+
+Regular database and file backups are mandatory.
+
+---
+
+# 9. Security and Privacy
+
+Security must be built into the system from the beginning.
+
+## 9.1 Authentication
+
+- Secure password hashing.
+- Session or token-based authentication.
+- Account recovery.
+- Session expiration.
+- Secure credential storage.
+
+## 9.2 Authorisation
+
+The backend must enforce role-based access control.
+
+Students should access their own academic information.
+
+Parents should access records belonging to students linked to their accounts and authorised for parental access.
+
+Administrators should have controlled administrative privileges.
+
+AI assistants must not bypass these permissions.
+
+## 9.3 AI Privacy
+
+Information should be separated into categories:
+
+**Official academic records**
+- Accessible to authorised parents and students.
+
+**Study activity**
+- Shared according to family monitoring settings.
+
+**Private AI conversations**
+- Private by default.
+- Shared only through explicit permission or a deliberately designed reporting feature.
+
+**Academic alerts**
+- Shared automatically according to predefined monitoring rules.
+
+## 9.4 Tool Security
+
+Uploaded tools must be treated as untrusted executable code.
+
+Requirements include:
+
+- Sandboxed execution.
+- Restricted permissions.
+- Package validation.
+- Controlled storage access.
+- Restricted network access.
+- Version management.
+- Tool approval before family publication.
+
+## 9.5 Audit Logging
+
+Important actions should be traceable.
+
+Examples:
+
+- Academic result uploads.
+- Result verification.
+- Permission changes.
+- Tool publication.
+- Tool updates.
+- Account changes.
+- Administrative actions.
+
+---
+
+# 10. Development Roadmap
+
+Development should occur in manageable phases.
+
+## Phase 1: Platform Foundation
+
+- Repository setup.
+- Docker configuration.
+- Backend foundation.
+- PostgreSQL database.
+- Authentication.
+- Parent and student accounts.
+- Academic profiles.
+- Courses and semesters.
+- Result management.
+- Basic web interface.
+
+## Phase 2: Academic Management and Monitoring
+
+- GPA calculations.
+- Academic analytics.
+- Study timer.
+- Study goals.
+- Parent dashboard.
+- Academic monitoring engine.
+- Notifications.
+- Family leaderboards.
+
+## Phase 3: Offline Infrastructure
+
+- Local database integration.
+- Offline web caching.
+- Mobile local storage.
+- Sync engine.
+- Pending operation queues.
+- Conflict resolution.
+- Offline study sessions.
+- Offline revision support.
+
+## Phase 4: Adaptive Study Planner
+
+- Daily check-ins.
+- School departure and return tracking.
+- Workload and energy inputs.
+- Course prioritisation.
+- Dynamic study recommendations.
+- Relaxation suggestions.
+- Recommendation feedback and adaptation.
+
+## Phase 5: Academic Tool Ecosystem
+
+- Tool Centre interface.
+- Standard tool package format.
+- Tool registry.
+- Tool uploads.
+- Tool validation.
+- Tool sandboxing.
+- Tool versioning.
+- Existing HTML drawing tool integration.
+- Built-in calculators and revision tools.
+
+## Phase 6: AI Companions
+
+- AI service integration.
+- Student Companion.
+- Parent Companion.
+- Document understanding.
+- Image understanding.
+- Quiz generation.
+- Mistake analysis.
+- Discipline-specific recommendations.
+- Academic alert explanations.
+- Voice narration and navigation.
+
+## Phase 7: Mobile Application
+
+- React Native application.
+- Android distribution.
+- iOS distribution.
+- Mobile offline support.
+- Device synchronisation.
+- Push notifications.
+- Mobile-specific interface refinements.
+
+## Phase 8: Finalisation and Reliability
+
+- Security testing.
+- Permission testing.
+- Backup and restoration testing.
+- Offline synchronisation testing.
+- Performance testing.
+- Error handling.
+- Documentation.
+- Deployment verification.
+
+Some mobile and offline work should run alongside earlier phases rather than waiting until the final phase.
+
+---
+
+# 11. Non-Negotiable Design Principles
+
+1. **Offline-first:** Supported features must remain useful without a connection to the home server.
+2. **Centralised data:** Web and mobile applications must synchronise with one central backend.
+3. **Modular architecture:** Features should be independently maintainable.
+4. **Secure permissions:** Students, parents and administrators have different access rights.
+5. **AI accountability:** AI-generated assessments and recommendations must be distinguishable from official academic information.
+6. **Adaptive planning:** The study planner must respond to real student circumstances.
+7. **Academic wellbeing:** The system must encourage sustainable study habits rather than excessive hours.
+8. **Extensible tools:** New academic tools should be added without rebuilding the entire platform.
+9. **Data integrity:** Synchronisation must not silently destroy or overwrite important information.
+10. **Persistent storage:** Container replacement must not destroy academic records.
+11. **Auditability:** Important actions must be traceable.
+12. **Maintainability:** The implementation must remain understandable and manageable for a single developer.
+
+---
+
+# 12. Future Expansion Possibilities
+
+The architecture should leave room for:
+
+- Public academic tool marketplace.
+- Additional family accounts.
+- More sophisticated local AI models.
+- Advanced academic research assistance.
+- AI-powered lecture summarisation.
+- Additional discipline-specific tools.
+- External academic platform integrations.
+- Remote access through a secure networking solution.
+- More detailed academic forecasting.
+- Shared family study challenges.
+- Exportable academic reports.
+
+These are future possibilities, not initial implementation requirements.
+
+---
+
+# 13. Final Product Vision
+
+FAMS is intended to become a self-contained family academic ecosystem.
+
+It should combine academic management, personalised tutoring, study planning, learning tools, performance monitoring and family engagement in one platform.
+
+Students should be able to study, practise, create, revise and track their academic progress without constantly switching between unrelated applications.
+
+Parents should be able to understand how their children are performing without needing to interpret complicated academic data themselves.
+
+The application should adapt to the student's actual life rather than expecting the student to organise their entire life around a rigid timetable.
+
+Most importantly, the platform should remain useful even when the home server is temporarily unavailable, synchronising activities and information when connectivity returns.
+
+**The ultimate objective is not simply to monitor academic performance. It is to create an environment that actively helps students improve while giving parents meaningful insight into their progress.**
