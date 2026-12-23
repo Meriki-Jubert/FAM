@@ -47,6 +47,7 @@ async function main(): Promise<void> {
     sessionTtlHours: config.sessionTtlHours,
     loginRateLimitWindowMs: config.loginRateLimitWindowMs,
     loginRateLimitMaxAttempts: config.loginRateLimitMaxAttempts,
+    geminiApiKey: config.geminiApiKey,
   });
 
   const server = https.createServer(

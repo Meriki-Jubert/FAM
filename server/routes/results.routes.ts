@@ -16,9 +16,14 @@ import {
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
 import {
+  extractResultWithGemini,
+  isAiFallbackEnabled,
+} from '../modules/results/aiExtractor.js';
+import {
   getAssignedScaleForStudent,
   validateGradeAgainstScale,
 } from '../modules/results/gradingScales.service.js';
+import { extractResultFromPdfBuffer } from '../modules/results/pdfExtractor.js';
 import {
   MAX_PDF_BYTES,
   sanitizeOriginalFilename,
@@ -33,8 +38,10 @@ import {
   getResultDetail,
   listResultsForViewer,
   replaceResultDocument,
+  saveExtractionResult,
   softDeleteResult,
   updateGradeEntry,
+  updateResultSummaryMetrics,
   verifyResult,
   type ResultStatus,
 } from '../modules/results/results.service.js';
@@ -53,6 +60,11 @@ const resultMetadataSchema = z.object({
   semester: z.string().trim().min(1, 'Semester is required.').max(40),
 });
 
+const optionalNullableNumber = z.preprocess(
+  (v) => (v === '' || v === null || v === undefined ? null : v),
+  z.coerce.number().finite().min(0, 'Value cannot be negative.').max(10000).nullable(),
+);
+
 const gradeInputSchema = z.object({
   courseCode: z.string().trim().min(1, 'Course code is required.').max(32),
   courseName: z.string().trim().min(1, 'Course name is required.').max(160),
@@ -61,11 +73,21 @@ const gradeInputSchema = z.object({
     .finite()
     .min(0, 'Credit value cannot be negative.')
     .max(100, 'Credit value is too large.'),
-  mark: z.preprocess(
-    (v) => (v === '' || v === null || v === undefined ? null : v),
-    z.coerce.number().finite().min(0, 'Mark cannot be negative.').max(10000).nullable(),
-  ),
+  caMark: optionalNullableNumber.optional(),
+  examMark: optionalNullableNumber.optional(),
+  mark: optionalNullableNumber,
   grade: z.string().trim().min(1, 'Grade is required.').max(16),
+});
+
+const summaryUpdateSchema = z.object({
+  academicYear: z.string().trim().min(1).max(32).optional(),
+  semester: z.string().trim().min(1).max(40).optional(),
+  attemptedCredits: optionalNullableNumber.optional(),
+  creditsEarned: optionalNullableNumber.optional(),
+  printedGpaText: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : String(v).trim()),
+    z.string().max(24).nullable(),
+  ).optional(),
 });
 
 const pdfUpload = multer({
@@ -112,10 +134,17 @@ export function createResultsRouter(
   pool: pg.Pool,
   storage: StorageHandle,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
+  options: { geminiApiKey?: string | null } = {},
 ): Router {
   const router = Router();
+  const aiApiKey = options.geminiApiKey?.trim() || null;
 
   router.use((req, res, next) => void requireAuth(req, res, next));
+
+  // Reports whether optional Gemini AI fallback is enabled on the server (never exposes key)
+  router.get('/extraction-capabilities', asyncHandler(async (_req, res) => {
+    res.status(200).json({ aiFallbackEnabled: isAiFallbackEnabled(aiApiKey) });
+  }));
 
   // Student's currently assigned grading scale (used by grade entry form)
   router.get('/my-scale', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
@@ -300,6 +329,14 @@ export function createResultsRouter(
           sha256Hash: validation.sha256,
         });
 
+        // Always run LOCAL positioned pdfjs extraction (no cloud, never auto-verifies).
+        const extraction = await extractResultFromPdfBuffer(file.buffer, {
+          gradePoints: assignedScale?.gradePoints,
+        });
+        await saveExtractionResult(pool, created.resultId, extraction, {
+          applySummaryMetrics: true,
+        });
+
         await recordAuditEvent(pool, {
           actorUserId: req.auth!.user.id,
           targetUserId: studentId,
@@ -319,8 +356,29 @@ export function createResultsRouter(
           userAgent: getUserAgent(req),
         });
 
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: studentId,
+          action: 'result.auto_extracted',
+          outcome: extraction.status === 'failed' ? 'failure' : 'success',
+          details: {
+            resultId: created.resultId,
+            source: extraction.source,
+            extractionStatus: extraction.status,
+            rowCount: extraction.rows.length,
+            flagCount:
+              extraction.flags.length +
+              extraction.rows.reduce((sum, r) => sum + r.flags.length, 0),
+          },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+
         const detail = await getResultDetail(pool, created.resultId);
-        res.status(201).json({ result: detail });
+        res.status(201).json({
+          result: detail,
+          aiFallbackEnabled: isAiFallbackEnabled(aiApiKey),
+        });
       } catch (err) {
         if (isPgUniqueViolation(err)) {
           res.status(409).json({
@@ -364,7 +422,10 @@ export function createResultsRouter(
       return;
     }
 
-    res.status(200).json({ result: detail });
+    res.status(200).json({
+      result: detail,
+      aiFallbackEnabled: isAiFallbackEnabled(aiApiKey),
+    });
   }));
 
   // Stream PDF file through authenticated, permission-checked route (current or archived version)
@@ -527,6 +588,13 @@ export function createResultsRouter(
         sha256Hash: validation.sha256,
       });
 
+      const extraction = await extractResultFromPdfBuffer(file.buffer, {
+        gradePoints: existing.gradingScaleGradePoints,
+      });
+      await saveExtractionResult(pool, existing.id, extraction, {
+        applySummaryMetrics: true,
+      });
+
       await recordAuditEvent(pool, {
         actorUserId: req.auth!.user.id,
         targetUserId: existing.studentId,
@@ -544,6 +612,21 @@ export function createResultsRouter(
             sha256: validation.sha256,
             versionNumber: replaced.versionNumber,
           },
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.auto_extracted',
+        outcome: extraction.status === 'failed' ? 'failure' : 'success',
+        details: {
+          resultId: existing.id,
+          source: extraction.source,
+          extractionStatus: extraction.status,
+          rowCount: extraction.rows.length,
         },
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
@@ -568,6 +651,228 @@ export function createResultsRouter(
       res.status(200).json({ result: updated });
     }),
   );
+
+  // Re-run local pdfjs extraction on the current PDF (student owner only, no cloud)
+  router.post('/:id/re-extract', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      res.status(403).json({ error: 'You can only re-extract your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const doc = await getDocumentForResult(pool, existing.id);
+    if (!doc) {
+      res.status(404).json({ error: 'PDF document not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const absPath = resolveSafeResultPath(storage, doc.storedFilename);
+    if (!fs.existsSync(absPath)) {
+      res.status(404).json({ error: 'PDF file is missing from server storage.', code: 'FILE_MISSING' });
+      return;
+    }
+
+    const buffer = await fs.promises.readFile(absPath);
+    const extraction = await extractResultFromPdfBuffer(buffer, {
+      gradePoints: existing.gradingScaleGradePoints,
+    });
+    await saveExtractionResult(pool, existing.id, extraction, { applySummaryMetrics: true });
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.auto_extracted',
+      outcome: extraction.status === 'failed' ? 'failure' : 'success',
+      details: {
+        resultId: existing.id,
+        source: extraction.source,
+        extractionStatus: extraction.status,
+        rowCount: extraction.rows.length,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({ result: updated });
+  }));
+
+  // Optional Gemini API fallback extraction (disabled unless GEMINI_API_KEY set; requires explicit user consent)
+  router.post('/:id/ai-extract', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    if (!isAiFallbackEnabled(aiApiKey) || !aiApiKey) {
+      res.status(503).json({
+        error: 'Optional AI fallback is disabled because GEMINI_API_KEY is not configured on this server.',
+        code: 'AI_DISABLED',
+      });
+      return;
+    }
+
+    if (req.body?.confirmed !== true) {
+      res.status(400).json({
+        error: 'Explicit confirmation is required before sending a PDF to the Gemini API.',
+        code: 'CONSENT_REQUIRED',
+      });
+      return;
+    }
+
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      res.status(403).json({ error: 'You can only run AI fallback on your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const doc = await getDocumentForResult(pool, existing.id);
+    if (!doc) {
+      res.status(404).json({ error: 'PDF document not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const absPath = resolveSafeResultPath(storage, doc.storedFilename);
+    if (!fs.existsSync(absPath)) {
+      res.status(404).json({ error: 'PDF file is missing from server storage.', code: 'FILE_MISSING' });
+      return;
+    }
+
+    const buffer = await fs.promises.readFile(absPath);
+    try {
+      const extraction = await extractResultWithGemini(buffer, {
+        apiKey: aiApiKey,
+        gradePoints: existing.gradingScaleGradePoints,
+      });
+      await saveExtractionResult(pool, existing.id, extraction, { applySummaryMetrics: true });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.ai_extracted',
+        outcome: 'success',
+        details: {
+          resultId: existing.id,
+          source: extraction.source,
+          rowCount: extraction.rows.length,
+          flagCount:
+            extraction.flags.length +
+            extraction.rows.reduce((sum, r) => sum + r.flags.length, 0),
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      const updated = await getResultDetail(pool, existing.id);
+      res.status(200).json({ result: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI extraction failed.';
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.ai_extracted',
+        outcome: 'failure',
+        details: { resultId: existing.id, error: msg.slice(0, 200) },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(502).json({
+        error: `AI extraction failed: ${msg}`,
+        code: 'AI_EXTRACTION_FAILED',
+      });
+    }
+  }));
+
+  // Update printed GPA, credits attempted/earned, academic year, or semester (auto-unverifies if verified)
+  router.patch('/:id/summary', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      res.status(403).json({ error: 'You can only edit your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const parsed = summaryUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid summary fields.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    let printedGpa: number | null | undefined;
+    let printedGpaText: string | null | undefined;
+    if (parsed.data.printedGpaText !== undefined) {
+      printedGpaText = parsed.data.printedGpaText;
+      if (printedGpaText === null) {
+        printedGpa = null;
+      } else {
+        const num = Number(printedGpaText);
+        if (!Number.isFinite(num) || num < 0 || num > 10) {
+          res.status(400).json({
+            error: 'Printed GPA must be a number between 0 and 10.',
+            code: 'VALIDATION_ERROR',
+          });
+          return;
+        }
+        printedGpa = num;
+      }
+    }
+
+    const outcome = await updateResultSummaryMetrics(pool, existing.id, {
+      academicYear: parsed.data.academicYear,
+      semester: parsed.data.semester,
+      attemptedCredits: parsed.data.attemptedCredits,
+      creditsEarned: parsed.data.creditsEarned,
+      printedGpa,
+      printedGpaText,
+    });
+
+    if (!outcome) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    if (outcome.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'summary_updated' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({ result: updated });
+  }));
 
   // Soft-delete result (keeps PDF files on disk and preserves audit trail)
   router.delete('/:id', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
@@ -672,6 +977,8 @@ export function createResultsRouter(
       courseCode: parsed.data.courseCode,
       courseName: parsed.data.courseName,
       creditValue: parsed.data.creditValue,
+      caMark: parsed.data.caMark ?? null,
+      examMark: parsed.data.examMark ?? null,
       mark: scaleCheck.mark,
       grade: scaleCheck.grade,
     });
@@ -691,6 +998,8 @@ export function createResultsRouter(
           courseCode: added.grade.courseCode,
           courseName: added.grade.courseName,
           creditValue: added.grade.creditValue,
+          caMark: added.grade.caMark,
+          examMark: added.grade.examMark,
           mark: added.grade.mark,
           grade: added.grade.grade,
         },
@@ -766,6 +1075,8 @@ export function createResultsRouter(
       courseCode: parsed.data.courseCode,
       courseName: parsed.data.courseName,
       creditValue: parsed.data.creditValue,
+      caMark: parsed.data.caMark ?? null,
+      examMark: parsed.data.examMark ?? null,
       mark: scaleCheck.mark,
       grade: scaleCheck.grade,
     });
@@ -789,6 +1100,8 @@ export function createResultsRouter(
           courseCode: changed.oldValues.courseCode,
           courseName: changed.oldValues.courseName,
           creditValue: changed.oldValues.creditValue,
+          caMark: changed.oldValues.caMark,
+          examMark: changed.oldValues.examMark,
           mark: changed.oldValues.mark,
           grade: changed.oldValues.grade,
         },
@@ -796,6 +1109,8 @@ export function createResultsRouter(
           courseCode: changed.newValues.courseCode,
           courseName: changed.newValues.courseName,
           creditValue: changed.newValues.creditValue,
+          caMark: changed.newValues.caMark,
+          examMark: changed.newValues.examMark,
           mark: changed.newValues.mark,
           grade: changed.newValues.grade,
         },

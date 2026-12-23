@@ -1,21 +1,30 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Clock,
   Download,
   ExternalLink,
+  FileSearch,
   FileText,
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
-import type { AcademicResultDetail, ResultGrade, User } from '../../types';
+import type {
+  AcademicResultDetail,
+  ExtractedCourseRow,
+  ExtractionFlag,
+  ResultGrade,
+  User,
+} from '../../types';
 
 interface ResultDetailViewProps {
   resultId: string;
@@ -31,6 +40,7 @@ export function ResultDetailView({
   onChanged,
 }: ResultDetailViewProps) {
   const [result, setResult] = useState<AcademicResultDetail | null>(null);
+  const [aiFallbackEnabled, setAiFallbackEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -41,10 +51,28 @@ export function ResultDetailView({
   const [courseCode, setCourseCode] = useState('');
   const [courseName, setCourseName] = useState('');
   const [creditValue, setCreditValue] = useState('3');
+  const [caMark, setCaMark] = useState('');
+  const [examMark, setExamMark] = useState('');
   const [mark, setMark] = useState('');
   const [grade, setGrade] = useState('');
   const [gradeSaving, setGradeSaving] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
+
+  // Extraction state
+  const [selectedExtracted, setSelectedExtracted] = useState<Record<number, boolean>>({});
+  const [reExtracting, setReExtracting] = useState(false);
+  const [importingSelected, setImportingSelected] = useState(false);
+  const [showAiConsentModal, setShowAiConsentModal] = useState(false);
+  const [aiExtracting, setAiExtracting] = useState(false);
+
+  // Summary edit state
+  const [editingSummary, setEditingSummary] = useState(false);
+  const [sumYear, setSumYear] = useState('');
+  const [sumSemester, setSumSemester] = useState('');
+  const [sumAttempted, setSumAttempted] = useState('');
+  const [sumEarned, setSumEarned] = useState('');
+  const [sumPrintedGpa, setSumPrintedGpa] = useState('');
+  const [savingSummary, setSavingSummary] = useState(false);
 
   // Replace PDF modal
   const [showReplaceModal, setShowReplaceModal] = useState(false);
@@ -63,12 +91,29 @@ export function ResultDetailView({
   const [deleteGradeTarget, setDeleteGradeTarget] = useState<ResultGrade | null>(null);
   const [deletingGrade, setDeletingGrade] = useState(false);
 
+  const syncSelectedExtracted = (detail: AcademicResultDetail) => {
+    const rows = detail.extractionSummary?.rows ?? [];
+    const next: Record<number, boolean> = {};
+    rows.forEach((row, idx) => {
+      if (row.courseCode && row.courseName && row.creditValue !== null && row.grade) {
+        next[idx] = true;
+      }
+    });
+    setSelectedExtracted(next);
+  };
+
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ result: AcademicResultDetail }>(`/api/results/${resultId}`);
+      const res = await apiRequest<{ result: AcademicResultDetail; aiFallbackEnabled?: boolean }>(
+        `/api/results/${resultId}`,
+      );
       setResult(res.result);
+      if (typeof res.aiFallbackEnabled === 'boolean') {
+        setAiFallbackEnabled(res.aiFallbackEnabled);
+      }
+      syncSelectedExtracted(res.result);
       setSelectedDocId((prev) => {
         if (prev && res.result.documents.some((d) => d.id === prev)) return prev;
         return res.result.currentDocument?.id ?? res.result.documents[0]?.id ?? null;
@@ -99,6 +144,8 @@ export function ResultDetailView({
     setCourseCode('');
     setCourseName('');
     setCreditValue('3');
+    setCaMark('');
+    setExamMark('');
     setMark('');
     setGrade(isLetterScale && letterOptions.length > 0 ? letterOptions[0] : '');
     setGradeError(null);
@@ -115,10 +162,27 @@ export function ResultDetailView({
     setCourseCode(entry.courseCode);
     setCourseName(entry.courseName);
     setCreditValue(String(entry.creditValue));
+    setCaMark(entry.caMark !== null ? String(entry.caMark) : '');
+    setExamMark(entry.examMark !== null ? String(entry.examMark) : '');
     setMark(entry.mark !== null ? String(entry.mark) : '');
     setGrade(entry.grade);
     setGradeError(null);
     setFeedback(null);
+  };
+
+  const prefillFromExtracted = (row: ExtractedCourseRow) => {
+    setEditingGradeId(null);
+    setCourseCode(row.courseCode ?? '');
+    setCourseName(row.courseName ?? '');
+    setCreditValue(row.creditValue !== null ? String(row.creditValue) : '');
+    setCaMark(row.caMark !== null ? String(row.caMark) : '');
+    setExamMark(row.examMark !== null ? String(row.examMark) : '');
+    setMark(row.finalMark !== null ? String(row.finalMark) : '');
+    setGrade(row.grade ?? (isLetterScale && letterOptions.length > 0 ? letterOptions[0] : ''));
+    setGradeError(null);
+    setFeedback('Loaded extracted row into the form. Review carefully before saving — extracted grades are never auto-verified.');
+    const formEl = document.getElementById('gr-code');
+    formEl?.focus();
   };
 
   const handleSaveGrade = async (event: FormEvent<HTMLFormElement>) => {
@@ -132,6 +196,8 @@ export function ResultDetailView({
         courseCode,
         courseName,
         creditValue: Number(creditValue),
+        caMark: caMark.trim() === '' ? null : Number(caMark),
+        examMark: examMark.trim() === '' ? null : Number(examMark),
         mark: mark.trim() === '' ? null : Number(mark),
         grade,
       };
@@ -228,19 +294,212 @@ export function ResultDetailView({
         { method: 'POST', body: formData },
       );
       setResult(res.result);
+      syncSelectedExtracted(res.result);
       setSelectedDocId(res.result.currentDocument?.id ?? null);
       setShowReplaceModal(false);
       setReplaceFile(null);
       setFeedback(
         wasVerified
-          ? 'PDF replaced (previous version kept archived). This result returned to Unverified until re-verified.'
-          : 'PDF replaced. The previous version remains archived.',
+          ? 'PDF replaced and re-read locally (previous version kept archived). This result returned to Unverified until re-verified.'
+          : 'PDF replaced and re-read locally. The previous version remains archived.',
       );
       onChanged();
     } catch (err) {
       setReplaceError(err instanceof ApiError ? err.message : 'Could not replace PDF.');
     } finally {
       setReplacing(false);
+    }
+  };
+
+  const handleReExtractLocal = async () => {
+    if (!result) return;
+    setReExtracting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ result: AcademicResultDetail }>(
+        `/api/results/${result.id}/re-extract`,
+        { method: 'POST' },
+      );
+      setResult(res.result);
+      syncSelectedExtracted(res.result);
+      setFeedback(
+        res.result.extractionSummary?.message ??
+          'Finished local PDF reading.',
+      );
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not re-read PDF locally.');
+    } finally {
+      setReExtracting(false);
+    }
+  };
+
+  const handleAiExtract = async () => {
+    if (!result) return;
+    setAiExtracting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ result: AcademicResultDetail }>(
+        `/api/results/${result.id}/ai-extract`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ confirmed: true }),
+        },
+      );
+      setShowAiConsentModal(false);
+      setResult(res.result);
+      syncSelectedExtracted(res.result);
+      setFeedback(
+        'AI extraction complete. Review all rows and flags before saving or verifying — nothing was auto-verified.',
+      );
+      onChanged();
+    } catch (err) {
+      setShowAiConsentModal(false);
+      setError(err instanceof ApiError ? err.message : 'AI extraction failed.');
+    } finally {
+      setAiExtracting(false);
+    }
+  };
+
+  const handleImportSelectedRows = async () => {
+    if (!result) return;
+    const rows = result.extractionSummary?.rows ?? [];
+    const targets = rows.filter((_, idx) => selectedExtracted[idx]);
+    if (targets.length === 0) {
+      setError('Select at least one extracted row to import.');
+      return;
+    }
+
+    setImportingSelected(true);
+    setError(null);
+    setFeedback(null);
+    let imported = 0;
+    const failures: string[] = [];
+    let latest: AcademicResultDetail | null = null;
+
+    for (const row of targets) {
+      if (!row.courseCode || !row.courseName || row.creditValue === null || !row.grade) {
+        failures.push(`${row.courseCode ?? 'Row'}: missing required fields (load into form to complete)`);
+        continue;
+      }
+      try {
+        const res = await apiRequest<{ result: AcademicResultDetail }>(
+          `/api/results/${result.id}/grades`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              courseCode: row.courseCode,
+              courseName: row.courseName,
+              creditValue: row.creditValue,
+              caMark: row.caMark,
+              examMark: row.examMark,
+              mark: row.finalMark,
+              grade: row.grade,
+            }),
+          },
+        );
+        latest = res.result;
+        imported += 1;
+      } catch (err) {
+        failures.push(
+          `${row.courseCode}: ${err instanceof ApiError ? err.message : 'failed to save'}`,
+        );
+      }
+    }
+
+    if (latest) {
+      setResult(latest);
+      onChanged();
+    }
+    if (imported > 0) {
+      setFeedback(
+        `Imported ${imported} course ${imported === 1 ? 'row' : 'rows'} as Unverified. Review any flags before clicking Verify grades.${
+          failures.length > 0 ? ` Skipped ${failures.length}.` : ''
+        }`,
+      );
+    }
+    if (failures.length > 0) {
+      setError(`Could not import: ${failures.join(' · ')}`);
+    }
+    setImportingSelected(false);
+  };
+
+  const openSummaryEditor = () => {
+    if (!result) return;
+    setSumYear(result.academicYear);
+    setSumSemester(result.semester);
+    setSumAttempted(result.attemptedCredits !== null ? String(result.attemptedCredits) : '');
+    setSumEarned(result.creditsEarned !== null ? String(result.creditsEarned) : '');
+    setSumPrintedGpa(result.printedGpaText ?? '');
+    setEditingSummary(true);
+    setError(null);
+    setFeedback(null);
+  };
+
+  const handleSaveSummary = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!result) return;
+    setSavingSummary(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const wasVerified = result.status === 'verified';
+      const res = await apiRequest<{ result: AcademicResultDetail }>(
+        `/api/results/${result.id}/summary`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            academicYear: sumYear.trim() || undefined,
+            semester: sumSemester.trim() || undefined,
+            attemptedCredits: sumAttempted.trim() === '' ? null : Number(sumAttempted),
+            creditsEarned: sumEarned.trim() === '' ? null : Number(sumEarned),
+            printedGpaText: sumPrintedGpa.trim() === '' ? null : sumPrintedGpa.trim(),
+          }),
+        },
+      );
+      setResult(res.result);
+      setEditingSummary(false);
+      setFeedback(
+        wasVerified
+          ? 'Summary updated. This result returned to Unverified until re-verified.'
+          : 'Summary metrics updated.',
+      );
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update summary.');
+    } finally {
+      setSavingSummary(false);
+    }
+  };
+
+  const handleApplyExtractedMetadata = async () => {
+    if (!result?.extractionSummary) return;
+    const extYear = result.extractionSummary.academicYear;
+    const extSem = result.extractionSummary.semester;
+    if (!extYear && !extSem) return;
+    setSavingSummary(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ result: AcademicResultDetail }>(
+        `/api/results/${result.id}/summary`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(extYear ? { academicYear: extYear } : {}),
+            ...(extSem ? { semester: extSem } : {}),
+          }),
+        },
+      );
+      setResult(res.result);
+      setFeedback('Applied extracted academic year/semester from PDF.');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not apply extracted metadata.');
+    } finally {
+      setSavingSummary(false);
     }
   };
 
@@ -425,6 +684,405 @@ export function ResultDetailView({
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
+      )}
+
+      {/* Printed Summary & GPA Check Card */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Printed Summary & GPA Check
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Values stored as shown on the transcript; recomputed using the assigned grading scale when grade points are configured.
+            </p>
+          </div>
+          {canMutate && !editingSummary && (
+            <button
+              type="button"
+              onClick={openSummaryEditor}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              Edit summary
+            </button>
+          )}
+        </div>
+
+        {result.gpaMismatchFlag && (
+          <div
+            role="alert"
+            className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{result.gpaMismatchFlag.message}</span>
+          </div>
+        )}
+
+        {editingSummary ? (
+          <form onSubmit={(e) => void handleSaveSummary(e)} className="mt-4 space-y-3">
+            {result.status === 'verified' && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                Saving changes returns this result to Unverified until re-verified.
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <label htmlFor="sum-year" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Academic year
+                </label>
+                <input
+                  id="sum-year"
+                  type="text"
+                  value={sumYear}
+                  onChange={(e) => setSumYear(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="sum-sem" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Semester
+                </label>
+                <input
+                  id="sum-sem"
+                  type="text"
+                  value={sumSemester}
+                  onChange={(e) => setSumSemester(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="sum-att" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Attempted credits
+                </label>
+                <input
+                  id="sum-att"
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={sumAttempted}
+                  onChange={(e) => setSumAttempted(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="sum-earn" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Credits earned
+                </label>
+                <input
+                  id="sum-earn"
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={sumEarned}
+                  onChange={(e) => setSumEarned(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="sum-gpa" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Printed GPA
+                </label>
+                <input
+                  id="sum-gpa"
+                  type="text"
+                  inputMode="decimal"
+                  value={sumPrintedGpa}
+                  onChange={(e) => setSumPrintedGpa(e.target.value)}
+                  placeholder="e.g. 3.40"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={savingSummary}
+                className="min-h-[44px] rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+              >
+                {savingSummary ? 'Saving...' : 'Save summary'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingSummary(false)}
+                className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <dt className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Attempted Credits</dt>
+              <dd className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                {result.attemptedCredits !== null ? result.attemptedCredits : '—'}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <dt className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Credits Earned</dt>
+              <dd className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                {result.creditsEarned !== null ? result.creditsEarned : '—'}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <dt className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Printed GPA</dt>
+              <dd className="mt-0.5 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                {result.printedGpaText ?? '—'}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <dt className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Recomputed GPA</dt>
+              <dd
+                className={`mt-0.5 font-mono text-base font-semibold tabular-nums ${
+                  result.gpaMismatchFlag
+                    ? 'text-red-700 dark:text-red-400'
+                    : 'text-slate-900 dark:text-slate-100'
+                }`}
+              >
+                {result.recomputedGpa !== null ? result.recomputedGpa.toFixed(2) : '—'}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </section>
+
+      {/* Auto-Read PDF Extraction Panel */}
+      {(canMutate || result.extractionSummary) && (
+        <section
+          aria-labelledby="extraction-heading"
+          className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <FileSearch className="h-4 w-4 shrink-0 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                <h2 id="extraction-heading" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Auto-Read PDF Extraction
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Source:{' '}
+                {result.extractionSource === 'gemini_ai'
+                  ? 'Gemini AI fallback'
+                  : 'Local PDF parser (no cloud)'}
+                {' · '}Extracted values never auto-verify.
+              </p>
+            </div>
+
+            {canMutate && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={reExtracting}
+                  onClick={() => void handleReExtractLocal()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reExtracting ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  {reExtracting ? 'Reading...' : 'Re-read PDF locally'}
+                </button>
+                {aiFallbackEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAiConsentModal(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    Use AI fallback
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {result.extractionStatus === 'scanned' && (
+            <div
+              role="alert"
+              className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {result.extractionSummary?.message ||
+                  "Can't read this PDF (looks scanned or image-only) — enter manually."}
+              </span>
+            </div>
+          )}
+
+          {result.extractionStatus === 'failed' && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+            >
+              {result.extractionSummary?.message ||
+                "Can't read this PDF automatically — enter manually."}
+            </div>
+          )}
+
+          {result.extractionSummary &&
+            canMutate &&
+            ((result.extractionSummary.academicYear &&
+              result.extractionSummary.academicYear !== result.academicYear) ||
+              (result.extractionSummary.semester &&
+                result.extractionSummary.semester !== result.semester)) && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
+                <span>
+                  PDF mentions:{' '}
+                  <strong>
+                    {[result.extractionSummary.academicYear, result.extractionSummary.semester]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={savingSummary}
+                  onClick={() => void handleApplyExtractedMetadata()}
+                  className="min-h-[36px] rounded-lg border border-sky-300 bg-white px-3 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-slate-900 dark:text-sky-200"
+                >
+                  Apply extracted year/semester
+                </button>
+              </div>
+            )}
+
+          {result.extractionSummary && result.extractionSummary.flags.length > 0 && (
+            <div className="mt-3 space-y-1.5">
+              {result.extractionSummary.flags.map((flag, i) => (
+                <div
+                  key={`${flag.code}-${i}`}
+                  className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                    flag.severity === 'error'
+                      ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+                      : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{flag.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {result.extractionSummary && result.extractionSummary.rows.length > 0 ? (
+            <div className="mt-4 space-y-3">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      {canMutate && <th className="w-10 px-3 py-2.5">Pick</th>}
+                      <th className="px-3 py-2.5">Code</th>
+                      <th className="px-3 py-2.5">Course Title</th>
+                      <th className="px-3 py-2.5 text-right">CV</th>
+                      <th className="px-3 py-2.5 text-right">CA</th>
+                      <th className="px-3 py-2.5 text-right">Exam</th>
+                      <th className="px-3 py-2.5 text-right">Final</th>
+                      <th className="px-3 py-2.5">Grade</th>
+                      {canMutate && <th className="px-3 py-2.5 text-right">Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {result.extractionSummary.rows.map((row, idx) => (
+                      <tr key={`${row.courseCode ?? 'row'}-${idx}`} className="align-top">
+                        {canMutate && (
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${row.courseCode ?? `row ${idx + 1}`}`}
+                              checked={Boolean(selectedExtracted[idx])}
+                              onChange={(e) =>
+                                setSelectedExtracted((prev) => ({
+                                  ...prev,
+                                  [idx]: e.target.checked,
+                                }))
+                              }
+                              className="h-4 w-4 rounded border-slate-300"
+                            />
+                          </td>
+                        )}
+                        <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {row.courseCode ?? '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                          <div>{row.courseName ?? '—'}</div>
+                          {row.flags.length > 0 && (
+                            <div className="mt-1 space-y-1">
+                              {row.flags.map((f, fi) => (
+                                <p
+                                  key={`${f.code}-${fi}`}
+                                  className={`flex items-start gap-1 text-[11px] font-medium ${
+                                    f.severity === 'error'
+                                      ? 'text-red-700 dark:text-red-400'
+                                      : 'text-amber-700 dark:text-amber-400'
+                                  }`}
+                                >
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>{f.message}</span>
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {row.creditValue ?? '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {row.caMark ?? '—'}
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-mono tabular-nums ${
+                            row.examMark === 0
+                              ? 'font-semibold text-amber-700 dark:text-amber-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {row.examMark ?? '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                          {row.finalMark ?? '—'}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {row.grade ?? '—'}
+                        </td>
+                        {canMutate && (
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => prefillFromExtracted(row)}
+                              className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              Load into form
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {canMutate && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Click <strong>Load into form</strong> to review one row, or import checked rows as Unverified.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={importingSelected || Object.values(selectedExtracted).every((v) => !v)}
+                    onClick={() => void handleImportSelectedRows()}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-xs font-semibold text-white hover:bg-[#173a5d] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    {importingSelected ? 'Importing...' : 'Import selected as Unverified'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : result.extractionStatus === 'extracted' ? (
+            <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+              {result.extractionSummary?.message ||
+                'No course table detected automatically — enter grades manually below.'}
+            </p>
+          ) : null}
+        </section>
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -617,8 +1275,38 @@ export function ResultDetailView({
                   />
                 </div>
                 <div>
+                  <label htmlFor="gr-ca" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    CA mark (optional)
+                  </label>
+                  <input
+                    id="gr-ca"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={caMark}
+                    onChange={(e) => setCaMark(e.target.value)}
+                    placeholder="e.g. 24"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="gr-exam" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Exam mark (optional)
+                  </label>
+                  <input
+                    id="gr-exam"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={examMark}
+                    onChange={(e) => setExamMark(e.target.value)}
+                    placeholder="e.g. 48"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
                   <label htmlFor="gr-mark" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Mark {maxScore !== null ? `(0–${maxScore})` : isLetterScale ? '(optional)' : ''}
+                    Final mark {maxScore !== null ? `(0–${maxScore})` : isLetterScale ? '(optional)' : ''}
                   </label>
                   <input
                     id="gr-mark"
@@ -664,6 +1352,53 @@ export function ResultDetailView({
                   )}
                 </div>
               </div>
+
+              {(() => {
+                const liveWarnings: ExtractionFlag[] = [];
+                const caNum = caMark.trim() === '' ? null : Number(caMark);
+                const exNum = examMark.trim() === '' ? null : Number(examMark);
+                const finNum = mark.trim() === '' ? null : Number(mark);
+                if (exNum !== null && Number.isFinite(exNum) && exNum === 0) {
+                  liveWarnings.push({
+                    code: 'EXAM_ZERO',
+                    severity: 'warning',
+                    message: 'Exam mark is 0 (check for missed exam or carryover).',
+                  });
+                }
+                if (
+                  caNum !== null &&
+                  exNum !== null &&
+                  finNum !== null &&
+                  Number.isFinite(caNum) &&
+                  Number.isFinite(exNum) &&
+                  Number.isFinite(finNum) &&
+                  Math.abs(caNum + exNum - finNum) > 0.05
+                ) {
+                  liveWarnings.push({
+                    code: 'CA_EXAM_MISMATCH',
+                    severity: 'error',
+                    message: `CA (${caNum}) + Exam (${exNum}) = ${Number((caNum + exNum).toFixed(2))}, which does not match Final (${finNum}).`,
+                  });
+                }
+                if (liveWarnings.length === 0) return null;
+                return (
+                  <div className="mt-3 space-y-1.5">
+                    {liveWarnings.map((w, i) => (
+                      <p
+                        key={`${w.code}-${i}`}
+                        className={`flex items-start gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium ${
+                          w.severity === 'error'
+                            ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
+                            : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+                        }`}
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{w.message}</span>
+                      </p>
+                    ))}
+                  </div>
+                );
+              })()}
 
               <button
                 type="submit"
@@ -715,12 +1450,31 @@ export function ResultDetailView({
                         {g.courseName}
                       </p>
                       <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
-                        Credits: {g.creditValue}
+                        CV: {g.creditValue}
+                        {g.caMark !== null ? ` · CA: ${g.caMark}` : ''}
+                        {g.examMark !== null ? ` · Exam: ${g.examMark}` : ''}
                         {g.mark !== null
-                          ? ` · Mark: ${g.mark}${maxScore !== null ? `/${maxScore}` : ''}`
+                          ? ` · Final: ${g.mark}${maxScore !== null ? `/${maxScore}` : ''}`
                           : ''}
                         {` · Grade: ${g.grade}`}
                       </p>
+                      {g.flags && g.flags.length > 0 && (
+                        <div className="mt-1 space-y-0.5">
+                          {g.flags.map((f, fi) => (
+                            <p
+                              key={`${f.code}-${fi}`}
+                              className={`flex items-start gap-1 text-[11px] font-medium ${
+                                f.severity === 'error'
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{f.message}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     {canMutate && (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -874,6 +1628,57 @@ export function ResultDetailView({
                 type="button"
                 onClick={() => setDeleteGradeTarget(null)}
                 className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Optional AI Fallback Consent Modal */}
+      {showAiConsentModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-4 backdrop-blur-xs sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ai-consent-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-4">
+              <h2 id="ai-consent-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Send PDF to Gemini API?
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAiConsentModal(false)}
+                aria-label="Close modal"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              Normally FAMS reads PDFs strictly on your home server with no cloud calls.
+              Because optional AI fallback is enabled on this server, confirming will send{' '}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {activeDoc?.originalFilename ?? 'this PDF'}
+              </strong>{' '}
+              to the Gemini API to extract course grades. Extracted rows will still require your review and will never auto-verify.
+            </p>
+            <div className="mt-6 flex gap-2">
+              <button
+                type="button"
+                disabled={aiExtracting}
+                onClick={() => void handleAiExtract()}
+                className="min-h-[44px] flex-1 rounded-xl bg-indigo-700 px-4 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-60 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+              >
+                {aiExtracting ? 'Sending...' : 'Send to Gemini API'}
+              </button>
+              <button
+                type="button"
+                disabled={aiExtracting}
+                onClick={() => setShowAiConsentModal(false)}
+                className="min-h-[44px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>

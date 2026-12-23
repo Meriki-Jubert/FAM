@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
+import { normalizeGradePointMap } from './flags.js';
 
 export type GradingScaleType = 'numeric' | 'letter';
 
@@ -9,6 +10,7 @@ export interface GradingScaleRecord {
   scaleType: GradingScaleType;
   maxScore: number | null;
   letterGrades: string[];
+  gradePoints: Record<string, number>;
   description: string | null;
   createdAt: string;
   updatedAt: string;
@@ -23,6 +25,7 @@ export interface StudentScaleAssignment {
   scaleType: GradingScaleType | null;
   maxScore: number | null;
   letterGrades: string[];
+  gradePoints: Record<string, number>;
   assignedAt: string | null;
 }
 
@@ -32,6 +35,7 @@ interface GradingScaleRow {
   scale_type: GradingScaleType;
   max_score: string | null;
   letter_grades: string[];
+  grade_points: Record<string, unknown> | null;
   description: string | null;
   created_at: Date;
   updated_at: Date;
@@ -44,6 +48,7 @@ function mapScale(row: GradingScaleRow): GradingScaleRecord {
     scaleType: row.scale_type,
     maxScore: row.max_score !== null ? Number(row.max_score) : null,
     letterGrades: Array.isArray(row.letter_grades) ? row.letter_grades : [],
+    gradePoints: normalizeGradePointMap(row.grade_points),
     description: row.description,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -52,7 +57,7 @@ function mapScale(row: GradingScaleRow): GradingScaleRecord {
 
 export async function listGradingScales(pool: pg.Pool): Promise<GradingScaleRecord[]> {
   const res = await pool.query<GradingScaleRow>(
-    `SELECT id, name, scale_type, max_score, letter_grades, description, created_at, updated_at
+    `SELECT id, name, scale_type, max_score, letter_grades, grade_points, description, created_at, updated_at
      FROM grading_scales
      ORDER BY name ASC`,
   );
@@ -64,7 +69,7 @@ export async function getGradingScaleById(
   scaleId: string,
 ): Promise<GradingScaleRecord | null> {
   const res = await pool.query<GradingScaleRow>(
-    `SELECT id, name, scale_type, max_score, letter_grades, description, created_at, updated_at
+    `SELECT id, name, scale_type, max_score, letter_grades, grade_points, description, created_at, updated_at
      FROM grading_scales
      WHERE id = $1
      LIMIT 1`,
@@ -80,6 +85,7 @@ export async function createGradingScale(
     scaleType: GradingScaleType;
     maxScore: number | null;
     letterGrades: string[];
+    gradePoints?: Record<string, number>;
     description?: string | null;
     createdBy: string;
   },
@@ -88,17 +94,19 @@ export async function createGradingScale(
   const cleanLetters = input.letterGrades
     .map((g) => g.trim().toUpperCase())
     .filter((g) => g.length > 0);
+  const cleanPoints = normalizeGradePointMap(input.gradePoints);
   const res = await pool.query<GradingScaleRow>(
     `INSERT INTO grading_scales
-       (id, name, scale_type, max_score, letter_grades, description, created_by)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
-     RETURNING id, name, scale_type, max_score, letter_grades, description, created_at, updated_at`,
+       (id, name, scale_type, max_score, letter_grades, grade_points, description, created_by)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8)
+     RETURNING id, name, scale_type, max_score, letter_grades, grade_points, description, created_at, updated_at`,
     [
       id,
       input.name.trim(),
       input.scaleType,
       input.maxScore,
       JSON.stringify(cleanLetters),
+      JSON.stringify(cleanPoints),
       input.description?.trim() || null,
       input.createdBy,
     ],
@@ -114,28 +122,32 @@ export async function updateGradingScale(
     scaleType: GradingScaleType;
     maxScore: number | null;
     letterGrades: string[];
+    gradePoints?: Record<string, number>;
     description?: string | null;
   },
 ): Promise<GradingScaleRecord | null> {
   const cleanLetters = input.letterGrades
     .map((g) => g.trim().toUpperCase())
     .filter((g) => g.length > 0);
+  const cleanPoints = normalizeGradePointMap(input.gradePoints);
   const res = await pool.query<GradingScaleRow>(
     `UPDATE grading_scales
      SET name = $2,
          scale_type = $3,
          max_score = $4,
          letter_grades = $5::jsonb,
-         description = $6,
+         grade_points = $6::jsonb,
+         description = $7,
          updated_at = NOW()
      WHERE id = $1
-     RETURNING id, name, scale_type, max_score, letter_grades, description, created_at, updated_at`,
+     RETURNING id, name, scale_type, max_score, letter_grades, grade_points, description, created_at, updated_at`,
     [
       scaleId,
       input.name.trim(),
       input.scaleType,
       input.maxScore,
       JSON.stringify(cleanLetters),
+      JSON.stringify(cleanPoints),
       input.description?.trim() || null,
     ],
   );
@@ -171,8 +183,8 @@ export async function getAssignedScaleForStudent(
   studentId: string,
 ): Promise<GradingScaleRecord | null> {
   const res = await pool.query<GradingScaleRow>(
-    `SELECT g.id, g.name, g.scale_type, g.max_score, g.letter_grades, g.description,
-            g.created_at, g.updated_at
+    `SELECT g.id, g.name, g.scale_type, g.max_score, g.letter_grades, g.grade_points,
+            g.description, g.created_at, g.updated_at
      FROM student_grading_scales s
      INNER JOIN grading_scales g ON g.id = s.grading_scale_id
      WHERE s.student_id = $1
@@ -192,6 +204,7 @@ export async function listStudentScaleAssignments(pool: pg.Pool): Promise<Studen
     scale_type: GradingScaleType | null;
     max_score: string | null;
     letter_grades: string[] | null;
+    grade_points: Record<string, unknown> | null;
     assigned_at: Date | null;
   }>(
     `SELECT
@@ -203,6 +216,7 @@ export async function listStudentScaleAssignments(pool: pg.Pool): Promise<Studen
        g.scale_type,
        g.max_score,
        g.letter_grades,
+       g.grade_points,
        s.assigned_at
      FROM users u
      LEFT JOIN student_grading_scales s ON s.student_id = u.id
@@ -220,6 +234,7 @@ export async function listStudentScaleAssignments(pool: pg.Pool): Promise<Studen
     scaleType: r.scale_type,
     maxScore: r.max_score !== null ? Number(r.max_score) : null,
     letterGrades: Array.isArray(r.letter_grades) ? r.letter_grades : [],
+    gradePoints: normalizeGradePointMap(r.grade_points),
     assignedAt: r.assigned_at ? r.assigned_at.toISOString() : null,
   }));
 }

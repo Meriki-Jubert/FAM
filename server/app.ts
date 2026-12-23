@@ -21,6 +21,7 @@ export interface CreateAppOptions {
   sessionTtlHours: number;
   loginRateLimitWindowMs: number;
   loginRateLimitMaxAttempts: number;
+  geminiApiKey?: string | null;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
@@ -66,7 +67,12 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
-  app.use('/api/results', createResultsRouter(options.pool, options.storage, requireAuth));
+  app.use(
+    '/api/results',
+    createResultsRouter(options.pool, options.storage, requireAuth, {
+      geminiApiKey: options.geminiApiKey,
+    }),
+  );
   app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
 
   app.use('/api', (_req, res) => {

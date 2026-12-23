@@ -1,9 +1,18 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { PublicUser } from '../../types.js';
+import {
+  computeGpaMismatchFlag,
+  computeGradeFlags,
+  normalizeGradePointMap,
+  recomputeWeightedGpa,
+  type ExtractionFlag,
+} from './flags.js';
 import type { GradingScaleType } from './gradingScales.service.js';
+import type { ExtractionSource, PdfExtractionResult } from './pdfExtractor.js';
 
 export type ResultStatus = 'unverified' | 'verified';
+export type StoredExtractionStatus = 'none' | 'extracted' | 'scanned' | 'failed';
 
 export interface ResultDocumentRecord {
   id: string;
@@ -29,8 +38,11 @@ export interface ResultGradeRecord {
   courseCode: string;
   courseName: string;
   creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
   mark: number | null;
   grade: string;
+  flags: ExtractionFlag[];
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -53,6 +65,16 @@ export interface AcademicResultSummary {
   gradingScaleType: GradingScaleType | null;
   gradingScaleMaxScore: number | null;
   gradingScaleLetterGrades: string[];
+  gradingScaleGradePoints: Record<string, number>;
+  attemptedCredits: number | null;
+  creditsEarned: number | null;
+  printedGpa: number | null;
+  printedGpaText: string | null;
+  recomputedGpa: number | null;
+  gpaMismatchFlag: ExtractionFlag | null;
+  extractionStatus: StoredExtractionStatus;
+  extractionSource: ExtractionSource | null;
+  extractionSummary: PdfExtractionResult | null;
   gradeCount: number;
   currentDocument: {
     id: string;
@@ -70,6 +92,7 @@ export interface AcademicResultSummary {
 export interface AcademicResultDetail extends AcademicResultSummary {
   grades: ResultGradeRecord[];
   documents: ResultDocumentRecord[];
+  flags: ExtractionFlag[];
 }
 
 export async function findDuplicateActiveDocument(
@@ -374,6 +397,14 @@ interface ResultSummaryRow {
   grading_scale_type: GradingScaleType | null;
   grading_scale_max_score: string | null;
   grading_scale_letter_grades: string[] | null;
+  grading_scale_grade_points: Record<string, unknown> | null;
+  attempted_credits: string | null;
+  credits_earned: string | null;
+  printed_gpa: string | null;
+  printed_gpa_text: string | null;
+  extraction_status: StoredExtractionStatus | null;
+  extraction_source: ExtractionSource | null;
+  extraction_summary: PdfExtractionResult | null;
   grade_count: string;
   doc_id: string | null;
   doc_original_filename: string | null;
@@ -387,6 +418,7 @@ interface ResultSummaryRow {
 }
 
 function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
+  const printedGpa = row.printed_gpa !== null ? Number(row.printed_gpa) : null;
   return {
     id: row.id,
     studentId: row.student_id,
@@ -406,6 +438,16 @@ function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
     gradingScaleLetterGrades: Array.isArray(row.grading_scale_letter_grades)
       ? row.grading_scale_letter_grades
       : [],
+    gradingScaleGradePoints: normalizeGradePointMap(row.grading_scale_grade_points),
+    attemptedCredits: row.attempted_credits !== null ? Number(row.attempted_credits) : null,
+    creditsEarned: row.credits_earned !== null ? Number(row.credits_earned) : null,
+    printedGpa,
+    printedGpaText: row.printed_gpa_text ?? (printedGpa !== null ? printedGpa.toFixed(2) : null),
+    recomputedGpa: row.extraction_summary?.recomputedGpa ?? null,
+    gpaMismatchFlag: null,
+    extractionStatus: row.extraction_status ?? 'none',
+    extractionSource: row.extraction_source ?? null,
+    extractionSummary: row.extraction_summary ?? null,
     gradeCount: Number.parseInt(row.grade_count, 10) || 0,
     currentDocument: row.doc_id
       ? {
@@ -441,6 +483,14 @@ const SUMMARY_SELECT = `
     COALESCE(assigned_g.scale_type, snap_g.scale_type) AS grading_scale_type,
     COALESCE(assigned_g.max_score, snap_g.max_score) AS grading_scale_max_score,
     COALESCE(assigned_g.letter_grades, snap_g.letter_grades) AS grading_scale_letter_grades,
+    COALESCE(assigned_g.grade_points, snap_g.grade_points) AS grading_scale_grade_points,
+    r.attempted_credits,
+    r.credits_earned,
+    r.printed_gpa,
+    r.printed_gpa_text,
+    r.extraction_status,
+    r.extraction_source,
+    r.extraction_summary,
     (SELECT COUNT(*)::text FROM result_grades rg WHERE rg.result_id = r.id) AS grade_count,
     d.id AS doc_id,
     d.original_filename AS doc_original_filename,
@@ -535,14 +585,16 @@ export async function getResultDetail(
       course_code: string;
       course_name: string;
       credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
       mark: string | null;
       grade: string;
       sort_order: number;
       created_at: Date;
       updated_at: Date;
     }>(
-      `SELECT id, result_id, course_code, course_name, credit_value, mark, grade,
-              sort_order, created_at, updated_at
+      `SELECT id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark,
+              grade, sort_order, created_at, updated_at
        FROM result_grades
        WHERE result_id = $1
        ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
@@ -579,20 +631,74 @@ export async function getResultDetail(
     ),
   ]);
 
-  return {
-    ...mapSummary(summaryRow),
-    grades: gradesRes.rows.map((g) => ({
+  const summary = mapSummary(summaryRow);
+  const anyCaExam = gradesRes.rows.some((g) => g.ca_mark !== null || g.exam_mark !== null);
+  const grades: ResultGradeRecord[] = gradesRes.rows.map((g) => {
+    const caMark = g.ca_mark !== null ? Number(g.ca_mark) : null;
+    const examMark = g.exam_mark !== null ? Number(g.exam_mark) : null;
+    const mark = g.mark !== null ? Number(g.mark) : null;
+    const creditValue = Number(g.credit_value);
+    return {
       id: g.id,
       resultId: g.result_id,
       courseCode: g.course_code,
       courseName: g.course_name,
-      creditValue: Number(g.credit_value),
-      mark: g.mark !== null ? Number(g.mark) : null,
+      creditValue,
+      caMark,
+      examMark,
+      mark,
       grade: g.grade,
+      flags: computeGradeFlags(
+        {
+          courseCode: g.course_code,
+          courseName: g.course_name,
+          creditValue,
+          caMark,
+          examMark,
+          finalMark: mark,
+          grade: g.grade,
+        },
+        {
+          expectCaExam: anyCaExam,
+          expectMark: summary.gradingScaleType === 'numeric' || mark !== null,
+        },
+      ),
       sortOrder: g.sort_order,
       createdAt: g.created_at.toISOString(),
       updatedAt: g.updated_at.toISOString(),
-    })),
+    };
+  });
+
+  // Live GPA recomputation when grading scale provides grade points (e.g. UB /4.0)
+  const gpaCalc = recomputeWeightedGpa(
+    grades.map((g) => ({ creditValue: g.creditValue, grade: g.grade })),
+    summary.gradingScaleGradePoints,
+  );
+  const liveRecomputedGpa =
+    grades.length > 0 ? gpaCalc.gpa : summary.extractionSummary?.recomputedGpa ?? null;
+  const gpaMismatchFlag = computeGpaMismatchFlag(
+    summary.printedGpa,
+    summary.printedGpaText,
+    liveRecomputedGpa,
+  );
+
+  const resultFlags: ExtractionFlag[] = [];
+  if (gpaMismatchFlag) resultFlags.push(gpaMismatchFlag);
+  for (const g of grades) {
+    for (const f of g.flags) {
+      resultFlags.push({
+        ...f,
+        message: `${g.courseCode}: ${f.message}`,
+      });
+    }
+  }
+
+  return {
+    ...summary,
+    recomputedGpa: liveRecomputedGpa,
+    gpaMismatchFlag,
+    flags: resultFlags,
+    grades,
     documents: docsRes.rows.map((d) => ({
       id: d.id,
       resultId: d.result_id,
@@ -611,6 +717,105 @@ export async function getResultDetail(
       uploadedAt: d.uploaded_at.toISOString(),
     })),
   };
+}
+
+export async function saveExtractionResult(
+  pool: pg.Pool,
+  resultId: string,
+  extraction: PdfExtractionResult,
+  options: { applySummaryMetrics?: boolean } = { applySummaryMetrics: true },
+): Promise<void> {
+  const apply = options.applySummaryMetrics !== false;
+  await pool.query(
+    `UPDATE academic_results
+     SET extraction_status = $2,
+         extraction_source = $3,
+         extraction_summary = $4::jsonb,
+         attempted_credits = CASE WHEN $5::boolean AND $6::numeric IS NOT NULL THEN $6::numeric ELSE attempted_credits END,
+         credits_earned = CASE WHEN $5::boolean AND $7::numeric IS NOT NULL THEN $7::numeric ELSE credits_earned END,
+         printed_gpa = CASE WHEN $5::boolean AND $8::numeric IS NOT NULL THEN $8::numeric ELSE printed_gpa END,
+         printed_gpa_text = CASE WHEN $5::boolean AND $9::text IS NOT NULL THEN $9::text ELSE printed_gpa_text END,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [
+      resultId,
+      extraction.status,
+      extraction.source,
+      JSON.stringify(extraction),
+      apply,
+      extraction.attemptedCredits,
+      extraction.creditsEarned,
+      extraction.printedGpa,
+      extraction.printedGpaText,
+    ],
+  );
+}
+
+export async function updateResultSummaryMetrics(
+  pool: pg.Pool,
+  resultId: string,
+  input: {
+    academicYear?: string;
+    semester?: string;
+    attemptedCredits?: number | null;
+    creditsEarned?: number | null;
+    printedGpa?: number | null;
+    printedGpaText?: string | null;
+  },
+): Promise<{ wasVerified: boolean } | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const wasVerified = rRes.rows[0].status === 'verified';
+
+    const sets: string[] = ['updated_at = NOW()', "status = 'unverified'", 'verified_at = NULL', 'verified_by = NULL'];
+    const values: unknown[] = [resultId];
+
+    if (input.academicYear !== undefined) {
+      values.push(input.academicYear.trim());
+      sets.push(`academic_year = $${values.length}`);
+    }
+    if (input.semester !== undefined) {
+      values.push(input.semester.trim());
+      sets.push(`semester = $${values.length}`);
+    }
+    if (input.attemptedCredits !== undefined) {
+      values.push(input.attemptedCredits);
+      sets.push(`attempted_credits = $${values.length}`);
+    }
+    if (input.creditsEarned !== undefined) {
+      values.push(input.creditsEarned);
+      sets.push(`credits_earned = $${values.length}`);
+    }
+    if (input.printedGpa !== undefined) {
+      values.push(input.printedGpa);
+      sets.push(`printed_gpa = $${values.length}`);
+    }
+    if (input.printedGpaText !== undefined) {
+      values.push(input.printedGpaText);
+      sets.push(`printed_gpa_text = $${values.length}`);
+    }
+
+    await client.query(
+      `UPDATE academic_results SET ${sets.join(', ')} WHERE id = $1`,
+      values,
+    );
+    await client.query('COMMIT');
+    return { wasVerified };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getDocumentForResult(
@@ -678,6 +883,55 @@ export async function getDocumentForResult(
   };
 }
 
+function mapGradeRow(g: {
+  id: string;
+  result_id: string;
+  course_code: string;
+  course_name: string;
+  credit_value: string;
+  ca_mark: string | null;
+  exam_mark: string | null;
+  mark: string | null;
+  grade: string;
+  sort_order: number;
+  created_at: Date;
+  updated_at: Date;
+}): ResultGradeRecord {
+  const caMark = g.ca_mark !== null ? Number(g.ca_mark) : null;
+  const examMark = g.exam_mark !== null ? Number(g.exam_mark) : null;
+  const mark = g.mark !== null ? Number(g.mark) : null;
+  const creditValue = Number(g.credit_value);
+  return {
+    id: g.id,
+    resultId: g.result_id,
+    courseCode: g.course_code,
+    courseName: g.course_name,
+    creditValue,
+    caMark,
+    examMark,
+    mark,
+    grade: g.grade,
+    flags: computeGradeFlags(
+      {
+        courseCode: g.course_code,
+        courseName: g.course_name,
+        creditValue,
+        caMark,
+        examMark,
+        finalMark: mark,
+        grade: g.grade,
+      },
+      {
+        expectCaExam: caMark !== null || examMark !== null,
+        expectMark: mark !== null,
+      },
+    ),
+    sortOrder: g.sort_order,
+    createdAt: g.created_at.toISOString(),
+    updatedAt: g.updated_at.toISOString(),
+  };
+}
+
 export async function addGradeEntry(
   pool: pg.Pool,
   resultId: string,
@@ -685,6 +939,8 @@ export async function addGradeEntry(
     courseCode: string;
     courseName: string;
     creditValue: number;
+    caMark?: number | null;
+    examMark?: number | null;
     mark: number | null;
     grade: string;
   },
@@ -711,6 +967,8 @@ export async function addGradeEntry(
       course_code: string;
       course_name: string;
       credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
       mark: string | null;
       grade: string;
       sort_order: number;
@@ -718,16 +976,18 @@ export async function addGradeEntry(
       updated_at: Date;
     }>(
       `INSERT INTO result_grades
-         (id, result_id, course_code, course_name, credit_value, mark, grade, sort_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
-                 sort_order, created_at, updated_at`,
+         (id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark, grade, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark,
+                 grade, sort_order, created_at, updated_at`,
       [
         id,
         resultId,
         input.courseCode.trim().toUpperCase(),
         input.courseName.trim(),
         input.creditValue,
+        input.caMark ?? null,
+        input.examMark ?? null,
         input.mark,
         input.grade.trim(),
         orderRes.rows[0]?.next_order ?? 0,
@@ -742,21 +1002,9 @@ export async function addGradeEntry(
     );
 
     await client.query('COMMIT');
-    const g = gRes.rows[0];
     return {
       wasVerified,
-      grade: {
-        id: g.id,
-        resultId: g.result_id,
-        courseCode: g.course_code,
-        courseName: g.course_name,
-        creditValue: Number(g.credit_value),
-        mark: g.mark !== null ? Number(g.mark) : null,
-        grade: g.grade,
-        sortOrder: g.sort_order,
-        createdAt: g.created_at.toISOString(),
-        updatedAt: g.updated_at.toISOString(),
-      },
+      grade: mapGradeRow(gRes.rows[0]),
     };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -774,6 +1022,8 @@ export async function updateGradeEntry(
     courseCode: string;
     courseName: string;
     creditValue: number;
+    caMark?: number | null;
+    examMark?: number | null;
     mark: number | null;
     grade: string;
   },
@@ -801,14 +1051,16 @@ export async function updateGradeEntry(
       course_code: string;
       course_name: string;
       credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
       mark: string | null;
       grade: string;
       sort_order: number;
       created_at: Date;
       updated_at: Date;
     }>(
-      `SELECT id, result_id, course_code, course_name, credit_value, mark, grade,
-              sort_order, created_at, updated_at
+      `SELECT id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark,
+              grade, sort_order, created_at, updated_at
        FROM result_grades
        WHERE id = $1 AND result_id = $2
        FOR UPDATE`,
@@ -825,18 +1077,22 @@ export async function updateGradeEntry(
        SET course_code = $3,
            course_name = $4,
            credit_value = $5,
-           mark = $6,
-           grade = $7,
+           ca_mark = $6,
+           exam_mark = $7,
+           mark = $8,
+           grade = $9,
            updated_at = NOW()
        WHERE id = $1 AND result_id = $2
-       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
-                 sort_order, created_at, updated_at`,
+       RETURNING id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark,
+                 grade, sort_order, created_at, updated_at`,
       [
         gradeId,
         resultId,
         input.courseCode.trim().toUpperCase(),
         input.courseName.trim(),
         input.creditValue,
+        input.caMark ?? null,
+        input.examMark ?? null,
         input.mark,
         input.grade.trim(),
       ],
@@ -851,21 +1107,9 @@ export async function updateGradeEntry(
     );
 
     await client.query('COMMIT');
-    const mapG = (g: typeof oldRow): ResultGradeRecord => ({
-      id: g.id,
-      resultId: g.result_id,
-      courseCode: g.course_code,
-      courseName: g.course_name,
-      creditValue: Number(g.credit_value),
-      mark: g.mark !== null ? Number(g.mark) : null,
-      grade: g.grade,
-      sortOrder: g.sort_order,
-      createdAt: g.created_at.toISOString(),
-      updatedAt: g.updated_at.toISOString(),
-    });
     return {
-      oldValues: mapG(oldRow),
-      newValues: mapG(newRow),
+      oldValues: mapGradeRow(oldRow),
+      newValues: mapGradeRow(newRow),
       wasVerified,
     };
   } catch (err) {
@@ -900,6 +1144,8 @@ export async function deleteGradeEntry(
       course_code: string;
       course_name: string;
       credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
       mark: string | null;
       grade: string;
       sort_order: number;
@@ -908,8 +1154,8 @@ export async function deleteGradeEntry(
     }>(
       `DELETE FROM result_grades
        WHERE id = $1 AND result_id = $2
-       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
-                 sort_order, created_at, updated_at`,
+       RETURNING id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark,
+                 grade, sort_order, created_at, updated_at`,
       [gradeId, resultId],
     );
     const row = delRes.rows[0];
@@ -928,18 +1174,7 @@ export async function deleteGradeEntry(
     await client.query('COMMIT');
     return {
       wasVerified,
-      deleted: {
-        id: row.id,
-        resultId: row.result_id,
-        courseCode: row.course_code,
-        courseName: row.course_name,
-        creditValue: Number(row.credit_value),
-        mark: row.mark !== null ? Number(row.mark) : null,
-        grade: row.grade,
-        sortOrder: row.sort_order,
-        createdAt: row.created_at.toISOString(),
-        updatedAt: row.updated_at.toISOString(),
-      },
+      deleted: mapGradeRow(row),
     };
   } catch (err) {
     await client.query('ROLLBACK');

@@ -1,8 +1,8 @@
-# Family Academic Management System (FAMS) — Phase 1 & 2
+# Family Academic Management System (FAMS) — Phase 1, 2 & 2.5
 
-Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with grade verification, grading scales, and an audit log.
+Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), and an audit log.
 
-No cloud services, Firebase, external CDNs, or reverse proxies are used. GPA calculations, charts, study timer, PDF auto-reading, and AI features are intentionally deferred to later phases.
+No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. Charts and study timer are deferred to later phases.
 
 ---
 
@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, and grading scale validation (`/20`, `/100`, letter grades):
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), and Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts (wrapped titles, scanned PDF notice, `UB /4.0` GPA recomputation, `CA_EXAM_MISMATCH`, `EXAM_ZERO`, `MISSING_FIELDS`, `GPA_MISMATCH`, and AI fallback disabled check):
 ```bash
 npm test
 ```
@@ -206,6 +206,14 @@ Verified behaviors:
 
 ---
 
-## Upgrading from Phase 1 to Phase 2
+## Upgrading to Phase 2 & Phase 2.5
 
-`001_initial_schema.sql` is untouched. On container start, FAMS automatically applies `002_results_and_grading_scales.sql` idempotently, preserving all existing users, family links, sessions, and audit logs, and seeding three default grading scales (`Scale /20`, `Scale /100`, `Letter Grades (A-F)`).
+`001_initial_schema.sql` and `002_results_and_grading_scales.sql` are untouched. On container start, FAMS automatically applies:
+- `002_results_and_grading_scales.sql` (result PDFs, grades, verification, grading scales)
+- `003_pdf_extraction_and_ub_scale.sql` (extraction summary columns, `ca_mark`/`exam_mark`, `printed_gpa`/`credits_earned`, `grade_points`, and the seeded **`UB /4.0`** scale: `A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0`)
+
+All existing users, family links, sessions, results, and audit logs are preserved.
+
+### Optional AI Fallback (`GEMINI_API_KEY`)
+
+PDF auto-reading runs locally on the server with `pdfjs-dist` and requires no API key or internet connection. If you optionally want a Gemini API fallback button for messy or scanned transcripts, set `GEMINI_API_KEY` in your Portainer stack environment variables or `.env`. When unset (the default), the button is hidden and `/api/results/:id/ai-extract` returns `503 AI_DISABLED`. When enabled, FAMS still asks for explicit user confirmation before sending any PDF and never auto-verifies extracted grades.

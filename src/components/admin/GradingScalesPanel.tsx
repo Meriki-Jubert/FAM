@@ -14,6 +14,7 @@ export function GradingScalesPanel() {
   const [scaleType, setScaleType] = useState<GradingScaleType>('numeric');
   const [maxScore, setMaxScore] = useState('20');
   const [letterGradesText, setLetterGradesText] = useState('A+, A, A-, B+, B, B-, C+, C, D, F');
+  const [gradePointsText, setGradePointsText] = useState('');
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
 
@@ -53,6 +54,23 @@ export function GradingScalesPanel() {
               .map((s) => s.trim())
               .filter(Boolean)
           : [];
+      const gradePoints: Record<string, number> = {};
+      if (scaleType === 'letter' && gradePointsText.trim()) {
+        const entries = gradePointsText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const entry of entries) {
+          const [rawKey, rawVal] = entry.split('=').map((p) => p.trim());
+          const num = Number(rawVal);
+          if (!rawKey || !Number.isFinite(num) || num < 0 || num > 10) {
+            setError(`Invalid grade point entry "${entry}". Use format like A=4, B+=3.5, F=0.`);
+            setCreating(false);
+            return;
+          }
+          gradePoints[rawKey.toUpperCase()] = num;
+        }
+      }
       const res = await apiRequest<{ scale: GradingScale }>('/api/admin/grading-scales', {
         method: 'POST',
         body: JSON.stringify({
@@ -60,10 +78,12 @@ export function GradingScalesPanel() {
           scaleType,
           maxScore: scaleType === 'numeric' ? Number(maxScore) : null,
           letterGrades,
+          gradePoints,
           description: description.trim() || null,
         }),
       });
       setName('');
+      setGradePointsText('');
       setDescription('');
       setFeedback(`Created grading scale "${res.scale.name}".`);
       await loadData();
@@ -240,19 +260,34 @@ export function GradingScalesPanel() {
               />
             </div>
           ) : (
-            <div className="sm:col-span-2">
-              <label htmlFor="gs-letters" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Allowed letter grades (comma separated)
-              </label>
-              <input
-                id="gs-letters"
-                type="text"
-                required
-                value={letterGradesText}
-                onChange={(e) => setLetterGradesText(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </div>
+            <>
+              <div className="sm:col-span-2">
+                <label htmlFor="gs-letters" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Allowed letter grades (comma separated)
+                </label>
+                <input
+                  id="gs-letters"
+                  type="text"
+                  required
+                  value={letterGradesText}
+                  onChange={(e) => setLetterGradesText(e.target.value)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="gs-points" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Grade points for GPA check (optional, e.g. A=4, B+=3.5, B=3, F=0)
+                </label>
+                <input
+                  id="gs-points"
+                  type="text"
+                  value={gradePointsText}
+                  onChange={(e) => setGradePointsText(e.target.value)}
+                  placeholder="A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+            </>
           )}
           <div>
             <label htmlFor="gs-desc" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -300,6 +335,14 @@ export function GradingScalesPanel() {
               </div>
               {s.description && (
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{s.description}</p>
+              )}
+              {Object.keys(s.gradePoints ?? {}).length > 0 && (
+                <p className="mt-1 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
+                  Points:{' '}
+                  {Object.entries(s.gradePoints)
+                    .map(([g, p]) => `${g}=${p}`)
+                    .join(', ')}
+                </p>
               )}
             </div>
           ))}

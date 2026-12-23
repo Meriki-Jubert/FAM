@@ -53,6 +53,8 @@ const ACTION_LABELS: Record<string, string> = {
   'result.grade_deleted': 'Grade deleted',
   'result.verified': 'Grades verified',
   'result.unverified': 'Returned to unverified',
+  'result.auto_extracted': 'PDF auto-read (local)',
+  'result.ai_extracted': 'PDF read (AI fallback)',
 };
 
 export function formatAuditAction(action: string): string {
@@ -69,6 +71,8 @@ export const RESULT_AUDIT_ACTION_OPTIONS = [
   { value: 'result.grade_deleted', label: 'Grade deleted' },
   { value: 'result.verified', label: 'Grades verified' },
   { value: 'result.unverified', label: 'Returned to unverified' },
+  { value: 'result.auto_extracted', label: 'PDF auto-read (local)' },
+  { value: 'result.ai_extracted', label: 'PDF read (AI fallback)' },
 ];
 
 export const AUDIT_ACTION_OPTIONS = [
@@ -98,7 +102,9 @@ export function formatGradeSnapshot(value: unknown): string {
   const code = obj.courseCode ? String(obj.courseCode) : '';
   const name = obj.courseName ? String(obj.courseName) : '';
   const credit = obj.creditValue !== undefined ? `${obj.creditValue} cr` : '';
-  const mark = obj.mark !== null && obj.mark !== undefined ? `mark ${obj.mark}` : '';
+  const ca = obj.caMark !== null && obj.caMark !== undefined ? `CA ${obj.caMark}` : '';
+  const exam = obj.examMark !== null && obj.examMark !== undefined ? `Exam ${obj.examMark}` : '';
+  const mark = obj.mark !== null && obj.mark !== undefined ? `final ${obj.mark}` : '';
   const grade = obj.grade ? `grade ${obj.grade}` : '';
-  return [code, name, credit, mark, grade].filter(Boolean).join(' · ');
+  return [code, name, credit, ca, exam, mark, grade].filter(Boolean).join(' · ');
 }

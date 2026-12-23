@@ -30,6 +30,7 @@
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "multer": "^2.5.0",
+    "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

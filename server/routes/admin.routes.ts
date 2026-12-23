@@ -69,6 +69,7 @@ const gradingScaleSchema = z
       z.coerce.number().finite().positive('Maximum score must be greater than 0.').max(10000).nullable(),
     ),
     letterGrades: z.array(z.string().trim().min(1).max(12)).max(40).optional().default([]),
+    gradePoints: z.record(z.string().trim().min(1).max(12), z.coerce.number().finite().min(0).max(10)).optional().default({}),
     description: z.string().trim().max(240).optional().nullable(),
   })
   .superRefine((data, ctx) => {

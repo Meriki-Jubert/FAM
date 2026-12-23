@@ -576,6 +576,27 @@ if (!testDatabaseUrl) {
       });
       assert.equal(deletedPdfStillServed.status, 200);
       assert.deepEqual(deletedPdfStillServed.rawBuffer, pdfV2);
+
+      // Phase 2.5 checks: UB /4.0 scale seeded, optional AI fallback disabled by default, CA/exam flags persisted
+      const ubScale = (
+        scalesRes.json.scales as Array<{ id: string; name: string; gradePoints?: Record<string, number> }>
+      ).find((s) => s.name === 'UB /4.0');
+      assert.ok(ubScale, 'Expected seeded UB /4.0 grading scale');
+      assert.equal(ubScale.gradePoints?.A, 4);
+      assert.equal(ubScale.gradePoints?.['B+'], 3.5);
+      assert.equal(ubScale.gradePoints?.F, 0);
+
+      const caps = await api('/api/results/extraction-capabilities', { cookie: studentCookie });
+      assert.equal(caps.status, 200);
+      assert.equal(caps.json.aiFallbackEnabled, false);
+
+      const aiBlocked = await api(`/api/results/${resultId}/ai-extract`, {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { confirmed: true },
+      });
+      assert.equal(aiBlocked.status, 503);
+      assert.equal(aiBlocked.json.code, 'AI_DISABLED');
     });
 
     it('rate limits repeated failed login attempts', async () => {

@@ -3,6 +3,47 @@ export type ThemeMode = 'auto' | 'light' | 'dark';
 export type AuditOutcome = 'success' | 'failure' | 'denied';
 export type GradingScaleType = 'numeric' | 'letter';
 export type ResultStatus = 'unverified' | 'verified';
+export type StoredExtractionStatus = 'none' | 'extracted' | 'scanned' | 'failed';
+export type ExtractionStatus = 'extracted' | 'scanned' | 'failed';
+export type ExtractionSource = 'local_pdfjs' | 'gemini_ai';
+export type FlagCode = 'CA_EXAM_MISMATCH' | 'GPA_MISMATCH' | 'MISSING_FIELDS' | 'EXAM_ZERO';
+export type FlagSeverity = 'warning' | 'error';
+
+export interface ExtractionFlag {
+  code: FlagCode;
+  severity: FlagSeverity;
+  message: string;
+  field?: string;
+}
+
+export interface ExtractedCourseRow {
+  courseCode: string | null;
+  courseName: string | null;
+  creditValue: number | null;
+  caMark: number | null;
+  examMark: number | null;
+  finalMark: number | null;
+  grade: string | null;
+  flags: ExtractionFlag[];
+}
+
+export interface PdfExtractionResult {
+  status: ExtractionStatus;
+  source: ExtractionSource;
+  message: string;
+  academicYear: string | null;
+  semester: string | null;
+  attemptedCredits: number | null;
+  creditsEarned: number | null;
+  printedGpa: number | null;
+  printedGpaText: string | null;
+  recomputedGpa: number | null;
+  rows: ExtractedCourseRow[];
+  flags: ExtractionFlag[];
+  pageCount: number;
+  extractedCharCount: number;
+  extractedAt: string;
+}
 
 export interface User {
   id: string;
@@ -89,6 +130,7 @@ export interface GradingScale {
   scaleType: GradingScaleType;
   maxScore: number | null;
   letterGrades: string[];
+  gradePoints: Record<string, number>;
   description: string | null;
   createdAt: string;
   updatedAt: string;
@@ -103,6 +145,7 @@ export interface StudentScaleAssignment {
   scaleType: GradingScaleType | null;
   maxScore: number | null;
   letterGrades: string[];
+  gradePoints: Record<string, number>;
   assignedAt: string | null;
 }
 
@@ -130,8 +173,11 @@ export interface ResultGrade {
   courseCode: string;
   courseName: string;
   creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
   mark: number | null;
   grade: string;
+  flags: ExtractionFlag[];
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -154,6 +200,16 @@ export interface AcademicResultSummary {
   gradingScaleType: GradingScaleType | null;
   gradingScaleMaxScore: number | null;
   gradingScaleLetterGrades: string[];
+  gradingScaleGradePoints: Record<string, number>;
+  attemptedCredits: number | null;
+  creditsEarned: number | null;
+  printedGpa: number | null;
+  printedGpaText: string | null;
+  recomputedGpa: number | null;
+  gpaMismatchFlag: ExtractionFlag | null;
+  extractionStatus: StoredExtractionStatus;
+  extractionSource: ExtractionSource | null;
+  extractionSummary: PdfExtractionResult | null;
   gradeCount: number;
   currentDocument: {
     id: string;
@@ -171,4 +227,5 @@ export interface AcademicResultSummary {
 export interface AcademicResultDetail extends AcademicResultSummary {
   grades: ResultGrade[];
   documents: ResultDocument[];
+  flags: ExtractionFlag[];
 }
