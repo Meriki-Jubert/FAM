@@ -1,0 +1,953 @@
+import fs from 'node:fs';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
+import type pg from 'pg';
+import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
+import {
+  getClientIp,
+  getUserAgent,
+  requireRole,
+  type createAuthMiddleware,
+} from '../middleware/auth.js';
+import {
+  listAuditLogs,
+  recordAuditEvent,
+  type AuditOutcome,
+} from '../modules/audit/audit.service.js';
+import {
+  getAssignedScaleForStudent,
+  validateGradeAgainstScale,
+} from '../modules/results/gradingScales.service.js';
+import {
+  MAX_PDF_BYTES,
+  sanitizeOriginalFilename,
+  validatePdfBuffer,
+} from '../modules/results/pdfValidation.js';
+import {
+  addGradeEntry,
+  createResultWithDocument,
+  deleteGradeEntry,
+  findDuplicateActiveDocument,
+  getDocumentForResult,
+  getResultDetail,
+  listResultsForViewer,
+  replaceResultDocument,
+  softDeleteResult,
+  updateGradeEntry,
+  verifyResult,
+  type ResultStatus,
+} from '../modules/results/results.service.js';
+import {
+  resolveSafeResultPath,
+  savePdfToStorage,
+  type StorageHandle,
+} from '../modules/results/storage.js';
+import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
+
+const uuidSchema = z.string().uuid();
+
+const resultMetadataSchema = z.object({
+  institution: z.string().trim().min(1, 'Institution is required.').max(160),
+  academicYear: z.string().trim().min(1, 'Academic year is required.').max(32),
+  semester: z.string().trim().min(1, 'Semester is required.').max(40),
+});
+
+const gradeInputSchema = z.object({
+  courseCode: z.string().trim().min(1, 'Course code is required.').max(32),
+  courseName: z.string().trim().min(1, 'Course name is required.').max(160),
+  creditValue: z.coerce
+    .number()
+    .finite()
+    .min(0, 'Credit value cannot be negative.')
+    .max(100, 'Credit value is too large.'),
+  mark: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? null : v),
+    z.coerce.number().finite().min(0, 'Mark cannot be negative.').max(10000).nullable(),
+  ),
+  grade: z.string().trim().min(1, 'Grade is required.').max(16),
+});
+
+const pdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_PDF_BYTES,
+    files: 1,
+    fields: 10,
+  },
+});
+
+function handleSinglePdfUpload(req: Request, res: Response, next: NextFunction): void {
+  pdfUpload.single('pdf')(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({
+          error: 'PDF exceeds the maximum allowed size of 10 MB.',
+          code: 'FILE_TOO_LARGE',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: `Upload error: ${err.message}`,
+        code: 'UPLOAD_ERROR',
+      });
+      return;
+    }
+    res.status(400).json({
+      error: 'Invalid multipart upload request.',
+      code: 'UPLOAD_ERROR',
+    });
+  });
+}
+
+function isPgUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
+}
+
+export function createResultsRouter(
+  pool: pg.Pool,
+  storage: StorageHandle,
+  requireAuth: ReturnType<typeof createAuthMiddleware>,
+): Router {
+  const router = Router();
+
+  router.use((req, res, next) => void requireAuth(req, res, next));
+
+  // Student's currently assigned grading scale (used by grade entry form)
+  router.get('/my-scale', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const scale = await getAssignedScaleForStudent(pool, req.auth!.user.id);
+    res.status(200).json({ scale });
+  }));
+
+  // Result audit log: strictly visible to admin (all students) and parent (linked students only)
+  router.get('/audit-logs', requireRole(pool, 'admin', 'parent'), asyncHandler(async (req, res) => {
+    const viewer = req.auth!.user;
+    const limitRaw = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 25;
+    const offsetRaw = typeof req.query.offset === 'string' ? Number.parseInt(req.query.offset, 10) : 0;
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 100) : 25;
+    const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0;
+    const action = typeof req.query.action === 'string' && req.query.action !== 'all' ? req.query.action : undefined;
+    const outcomeRaw = typeof req.query.outcome === 'string' ? req.query.outcome : undefined;
+    const outcome: AuditOutcome | undefined =
+      outcomeRaw === 'success' || outcomeRaw === 'failure' || outcomeRaw === 'denied'
+        ? outcomeRaw
+        : undefined;
+    const query = typeof req.query.query === 'string' ? req.query.query : undefined;
+    const studentIdFilter = typeof req.query.studentId === 'string' && req.query.studentId !== 'all'
+      ? req.query.studentId
+      : undefined;
+
+    if (studentIdFilter) {
+      const idCheck = uuidSchema.safeParse(studentIdFilter);
+      if (!idCheck.success) {
+        res.status(400).json({ error: 'Invalid studentId filter.', code: 'VALIDATION_ERROR' });
+        return;
+      }
+      if (viewer.role === 'parent') {
+        const allowed = await canViewerAccessStudent(pool, viewer, idCheck.data);
+        if (!allowed) {
+          await recordAuditEvent(pool, {
+            actorUserId: viewer.id,
+            targetUserId: idCheck.data,
+            action: 'authz.denied',
+            outcome: 'denied',
+            details: { path: req.originalUrl, reason: 'unlinked_student_audit' },
+            ipAddress: getClientIp(req),
+            userAgent: getUserAgent(req),
+          });
+          res.status(403).json({
+            error: 'You do not have permission to view audit logs for this student.',
+            code: 'FORBIDDEN',
+          });
+          return;
+        }
+      }
+    }
+
+    let targetUserIds: string[] | undefined;
+    if (viewer.role === 'parent') {
+      if (studentIdFilter) {
+        targetUserIds = [studentIdFilter];
+      } else {
+        const linked = await listStudentsForViewer(pool, viewer);
+        targetUserIds = linked.map((s) => s.id);
+      }
+    } else if (studentIdFilter) {
+      targetUserIds = [studentIdFilter];
+    }
+
+    const result = await listAuditLogs(pool, {
+      limit,
+      offset,
+      action,
+      actionPrefix: 'result.',
+      targetUserIds,
+      outcome,
+      query,
+    });
+    res.status(200).json({ ...result, limit, offset });
+  }));
+
+  // List results scoped strictly to viewer's permissions
+  router.get('/', asyncHandler(async (req, res) => {
+    const viewer = req.auth!.user;
+    const studentIdRaw = typeof req.query.studentId === 'string' && req.query.studentId !== 'all'
+      ? req.query.studentId
+      : undefined;
+
+    if (studentIdRaw) {
+      const idCheck = uuidSchema.safeParse(studentIdRaw);
+      if (!idCheck.success) {
+        res.status(400).json({ error: 'Invalid studentId filter.', code: 'VALIDATION_ERROR' });
+        return;
+      }
+      const allowed = await canViewerAccessStudent(pool, viewer, idCheck.data);
+      if (!allowed) {
+        await recordAuditEvent(pool, {
+          actorUserId: viewer.id,
+          targetUserId: idCheck.data,
+          action: 'authz.denied',
+          outcome: 'denied',
+          details: { path: req.originalUrl, reason: 'unauthorized_student_results_filter' },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+        res.status(403).json({
+          error: 'You do not have permission to view results for this student.',
+          code: 'FORBIDDEN',
+        });
+        return;
+      }
+    }
+
+    const academicYear = typeof req.query.academicYear === 'string' ? req.query.academicYear : undefined;
+    const semester = typeof req.query.semester === 'string' ? req.query.semester : undefined;
+    const statusRaw = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const status: ResultStatus | undefined =
+      statusRaw === 'verified' || statusRaw === 'unverified' ? statusRaw : undefined;
+    const includeDeleted = req.query.includeDeleted === '1' || req.query.includeDeleted === 'true';
+
+    const results = await listResultsForViewer(pool, viewer, {
+      studentId: studentIdRaw,
+      academicYear,
+      semester,
+      status,
+      includeDeleted,
+    });
+
+    res.status(200).json({ results });
+  }));
+
+  // Upload a new result PDF (student only)
+  router.post(
+    '/',
+    requireRole(pool, 'student'),
+    handleSinglePdfUpload,
+    asyncHandler(async (req, res) => {
+      const metaCheck = resultMetadataSchema.safeParse(req.body);
+      if (!metaCheck.success) {
+        res.status(400).json({
+          error: metaCheck.error.issues[0]?.message ?? 'Invalid result metadata.',
+          code: 'VALIDATION_ERROR',
+        });
+        return;
+      }
+
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'A PDF file is required.', code: 'MISSING_FILE' });
+        return;
+      }
+
+      const validation = validatePdfBuffer(file.buffer, file.originalname);
+      if (!validation.ok) {
+        res.status(validation.code === 'FILE_TOO_LARGE' ? 413 : 400).json({
+          error: validation.error,
+          code: validation.code,
+        });
+        return;
+      }
+
+      const studentId = req.auth!.user.id;
+      const duplicate = await findDuplicateActiveDocument(pool, studentId, validation.sha256);
+      if (duplicate) {
+        res.status(409).json({
+          error: `This exact PDF was already uploaded for ${duplicate.institution} (${duplicate.academicYear}, ${duplicate.semester}).`,
+          code: 'DUPLICATE_PDF',
+          existingResultId: duplicate.resultId,
+        });
+        return;
+      }
+
+      const assignedScale = await getAssignedScaleForStudent(pool, studentId);
+      const saved = await savePdfToStorage(storage, file.buffer);
+
+      try {
+        const created = await createResultWithDocument(pool, {
+          studentId,
+          uploadedBy: req.auth!.user.id,
+          institution: metaCheck.data.institution,
+          academicYear: metaCheck.data.academicYear,
+          semester: metaCheck.data.semester,
+          gradingScaleId: assignedScale?.id ?? null,
+          originalFilename: validation.sanitizedOriginalName,
+          storedFilename: saved.storedFilename,
+          fileSizeBytes: validation.sizeBytes,
+          sha256Hash: validation.sha256,
+        });
+
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: studentId,
+          action: 'result.uploaded',
+          outcome: 'success',
+          details: {
+            resultId: created.resultId,
+            documentId: created.documentId,
+            institution: metaCheck.data.institution,
+            academicYear: metaCheck.data.academicYear,
+            semester: metaCheck.data.semester,
+            filename: validation.sanitizedOriginalName,
+            fileSizeBytes: validation.sizeBytes,
+            sha256: validation.sha256,
+          },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+
+        const detail = await getResultDetail(pool, created.resultId);
+        res.status(201).json({ result: detail });
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          res.status(409).json({
+            error: 'Duplicate PDF upload blocked.',
+            code: 'DUPLICATE_PDF',
+          });
+          return;
+        }
+        throw err;
+      }
+    }),
+  );
+
+  // Get single result with grades and full PDF version history
+  router.get('/:id', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const detail = await getResultDetail(pool, idCheck.data);
+    if (!detail) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const viewer = req.auth!.user;
+    const allowed = await canViewerAccessStudent(pool, viewer, detail.studentId);
+    if (!allowed || (viewer.role === 'student' && detail.deletedAt !== null)) {
+      await recordAuditEvent(pool, {
+        actorUserId: viewer.id,
+        targetUserId: detail.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: detail.id, reason: 'unauthorized_result_read' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You do not have permission to view this result.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    res.status(200).json({ result: detail });
+  }));
+
+  // Stream PDF file through authenticated, permission-checked route (current or archived version)
+  const servePdfHandler = asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const docIdRaw = req.params.docId;
+    if (docIdRaw) {
+      const docCheck = uuidSchema.safeParse(docIdRaw);
+      if (!docCheck.success) {
+        res.status(400).json({ error: 'Invalid document ID.', code: 'VALIDATION_ERROR' });
+        return;
+      }
+    }
+
+    const doc = await getDocumentForResult(pool, idCheck.data, docIdRaw);
+    if (!doc) {
+      res.status(404).json({ error: 'PDF document not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const viewer = req.auth!.user;
+    const allowed = await canViewerAccessStudent(pool, viewer, doc.studentId);
+    if (!allowed) {
+      await recordAuditEvent(pool, {
+        actorUserId: viewer.id,
+        targetUserId: doc.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: doc.resultId, documentId: doc.id, reason: 'unauthorized_pdf_access' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You do not have permission to access this PDF.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    let absolutePath: string;
+    try {
+      absolutePath = resolveSafeResultPath(storage, doc.storedFilename);
+    } catch {
+      res.status(500).json({ error: 'Stored PDF path is invalid.', code: 'STORAGE_ERROR' });
+      return;
+    }
+
+    if (!fs.existsSync(absolutePath)) {
+      res.status(404).json({ error: 'PDF file is missing from server storage.', code: 'FILE_MISSING' });
+      return;
+    }
+
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
+    const safeFilename = sanitizeOriginalFilename(doc.originalFilename);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Length', String(doc.fileSizeBytes));
+    res.setHeader(
+      'Content-Disposition',
+      `${isDownload ? 'attachment' : 'inline'}; filename="${safeFilename}"`,
+    );
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Allow same-origin iframe PDF viewing while blocking cross-origin framing
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'");
+
+    const stream = fs.createReadStream(absolutePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to stream PDF file.', code: 'STORAGE_ERROR' });
+      } else {
+        res.end();
+      }
+    });
+    stream.pipe(res);
+  });
+
+  router.get('/:id/pdf', servePdfHandler);
+  router.get('/:id/documents/:docId/pdf', servePdfHandler);
+
+  // Replace PDF on an existing result (keeps previous PDF on disk; auto-unverifies if verified)
+  router.post(
+    '/:id/replace-pdf',
+    requireRole(pool, 'student'),
+    handleSinglePdfUpload,
+    asyncHandler(async (req, res) => {
+      const idCheck = uuidSchema.safeParse(req.params.id);
+      if (!idCheck.success) {
+        res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+        return;
+      }
+
+      const existing = await getResultDetail(pool, idCheck.data);
+      if (!existing || existing.deletedAt !== null) {
+        res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+        return;
+      }
+      if (existing.studentId !== req.auth!.user.id) {
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: existing.studentId,
+          action: 'authz.denied',
+          outcome: 'denied',
+          details: { path: req.originalUrl, resultId: existing.id, reason: 'replace_other_student_pdf' },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+        res.status(403).json({ error: 'You can only replace PDFs on your own results.', code: 'FORBIDDEN' });
+        return;
+      }
+
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'A PDF file is required.', code: 'MISSING_FILE' });
+        return;
+      }
+      const validation = validatePdfBuffer(file.buffer, file.originalname);
+      if (!validation.ok) {
+        res.status(validation.code === 'FILE_TOO_LARGE' ? 413 : 400).json({
+          error: validation.error,
+          code: validation.code,
+        });
+        return;
+      }
+
+      if (existing.currentDocument && existing.currentDocument.sha256Hash === validation.sha256) {
+        res.status(409).json({
+          error: 'This PDF is identical to the current uploaded document.',
+          code: 'DUPLICATE_PDF',
+        });
+        return;
+      }
+
+      const duplicate = await findDuplicateActiveDocument(
+        pool,
+        req.auth!.user.id,
+        validation.sha256,
+        existing.id,
+      );
+      if (duplicate) {
+        res.status(409).json({
+          error: `This exact PDF was already uploaded for ${duplicate.institution} (${duplicate.academicYear}, ${duplicate.semester}).`,
+          code: 'DUPLICATE_PDF',
+          existingResultId: duplicate.resultId,
+        });
+        return;
+      }
+
+      const saved = await savePdfToStorage(storage, file.buffer);
+      const replaced = await replaceResultDocument(pool, {
+        resultId: existing.id,
+        studentId: existing.studentId,
+        uploadedBy: req.auth!.user.id,
+        originalFilename: validation.sanitizedOriginalName,
+        storedFilename: saved.storedFilename,
+        fileSizeBytes: validation.sizeBytes,
+        sha256Hash: validation.sha256,
+      });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.replaced',
+        outcome: 'success',
+        details: {
+          resultId: existing.id,
+          institution: existing.institution,
+          academicYear: existing.academicYear,
+          semester: existing.semester,
+          oldDocument: replaced.previousDocument,
+          newDocument: {
+            id: replaced.newDocumentId,
+            filename: validation.sanitizedOriginalName,
+            sha256: validation.sha256,
+            versionNumber: replaced.versionNumber,
+          },
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      if (replaced.wasVerified) {
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: existing.studentId,
+          action: 'result.unverified',
+          outcome: 'success',
+          details: {
+            resultId: existing.id,
+            reason: 'document_replaced',
+          },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+      }
+
+      const updated = await getResultDetail(pool, existing.id);
+      res.status(200).json({ result: updated });
+    }),
+  );
+
+  // Soft-delete result (keeps PDF files on disk and preserves audit trail)
+  router.delete('/:id', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'delete_other_student_result' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only delete your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const deleted = await softDeleteResult(pool, existing.id, req.auth!.user.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.deleted',
+      outcome: 'success',
+      details: {
+        resultId: deleted.id,
+        institution: deleted.institution,
+        academicYear: deleted.academicYear,
+        semester: deleted.semester,
+        previousStatus: deleted.status,
+        retainedDocumentCount: deleted.documentCount,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({ ok: true });
+  }));
+
+  // Add a grade row (student only; returns verified result to unverified)
+  router.post('/:id/grades', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'add_grade_other_student' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only edit grades on your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const parsed = gradeInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid grade entry.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const scale = await getAssignedScaleForStudent(pool, existing.studentId);
+    const scaleCheck = validateGradeAgainstScale(scale, {
+      mark: parsed.data.mark,
+      grade: parsed.data.grade,
+    });
+    if (!scaleCheck.ok) {
+      res.status(400).json({ error: scaleCheck.error, code: 'SCALE_VALIDATION_ERROR' });
+      return;
+    }
+
+    const added = await addGradeEntry(pool, existing.id, {
+      courseCode: parsed.data.courseCode,
+      courseName: parsed.data.courseName,
+      creditValue: parsed.data.creditValue,
+      mark: scaleCheck.mark,
+      grade: scaleCheck.grade,
+    });
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.grade_added',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        gradeId: added.grade.id,
+        institution: existing.institution,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+        newValues: {
+          courseCode: added.grade.courseCode,
+          courseName: added.grade.courseName,
+          creditValue: added.grade.creditValue,
+          mark: added.grade.mark,
+          grade: added.grade.grade,
+        },
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    if (added.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'grade_added' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(201).json({ result: updated, grade: added.grade });
+  }));
+
+  // Update a grade row (student only; records old & new values; auto-unverifies if verified)
+  router.put('/:id/grades/:gradeId', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    const gradeIdCheck = uuidSchema.safeParse(req.params.gradeId);
+    if (!idCheck.success || !gradeIdCheck.success) {
+      res.status(400).json({ error: 'Invalid result or grade ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'edit_grade_other_student' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only edit grades on your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const parsed = gradeInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid grade entry.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const scale = await getAssignedScaleForStudent(pool, existing.studentId);
+    const scaleCheck = validateGradeAgainstScale(scale, {
+      mark: parsed.data.mark,
+      grade: parsed.data.grade,
+    });
+    if (!scaleCheck.ok) {
+      res.status(400).json({ error: scaleCheck.error, code: 'SCALE_VALIDATION_ERROR' });
+      return;
+    }
+
+    const changed = await updateGradeEntry(pool, existing.id, gradeIdCheck.data, {
+      courseCode: parsed.data.courseCode,
+      courseName: parsed.data.courseName,
+      creditValue: parsed.data.creditValue,
+      mark: scaleCheck.mark,
+      grade: scaleCheck.grade,
+    });
+    if (!changed) {
+      res.status(404).json({ error: 'Grade entry not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.grade_updated',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        gradeId: gradeIdCheck.data,
+        institution: existing.institution,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+        oldValues: {
+          courseCode: changed.oldValues.courseCode,
+          courseName: changed.oldValues.courseName,
+          creditValue: changed.oldValues.creditValue,
+          mark: changed.oldValues.mark,
+          grade: changed.oldValues.grade,
+        },
+        newValues: {
+          courseCode: changed.newValues.courseCode,
+          courseName: changed.newValues.courseName,
+          creditValue: changed.newValues.creditValue,
+          mark: changed.newValues.mark,
+          grade: changed.newValues.grade,
+        },
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    if (changed.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'grade_updated' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({ result: updated, grade: changed.newValues });
+  }));
+
+  // Delete a grade row (student only; auto-unverifies if verified)
+  router.delete('/:id/grades/:gradeId', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    const gradeIdCheck = uuidSchema.safeParse(req.params.gradeId);
+    if (!idCheck.success || !gradeIdCheck.success) {
+      res.status(400).json({ error: 'Invalid result or grade ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'delete_grade_other_student' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only edit grades on your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const removed = await deleteGradeEntry(pool, existing.id, gradeIdCheck.data);
+    if (!removed) {
+      res.status(404).json({ error: 'Grade entry not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.grade_deleted',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        gradeId: gradeIdCheck.data,
+        institution: existing.institution,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+        oldValues: {
+          courseCode: removed.deleted.courseCode,
+          courseName: removed.deleted.courseName,
+          creditValue: removed.deleted.creditValue,
+          mark: removed.deleted.mark,
+          grade: removed.deleted.grade,
+        },
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    if (removed.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'grade_deleted' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({ result: updated });
+  }));
+
+  // Verify grades on a result to mark them official (student only)
+  router.post('/:id/verify', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'verify_other_student_result' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only verify your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const outcome = await verifyResult(pool, existing.id, req.auth!.user.id);
+    if (!outcome.ok) {
+      res.status(outcome.code === 'NOT_FOUND' ? 404 : 400).json({
+        error: outcome.error,
+        code: outcome.code,
+      });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.verified',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        institution: existing.institution,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+        gradeCount: outcome.gradeCount,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({ result: updated });
+  }));
+
+  return router;
+}

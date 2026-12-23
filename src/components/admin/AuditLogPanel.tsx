@@ -1,7 +1,12 @@
 import { AlertCircle, ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
-import { AUDIT_ACTION_OPTIONS, formatAuditAction, formatTimestamp } from '../../lib/format';
+import {
+  AUDIT_ACTION_OPTIONS,
+  formatAuditAction,
+  formatGradeSnapshot,
+  formatTimestamp,
+} from '../../lib/format';
 import type { AuditLogItem, AuditLogResponse, AuditOutcome } from '../../types';
 
 const PAGE_SIZE = 20;
@@ -142,12 +147,19 @@ export function AuditLogPanel() {
                 item.targetUsername ? `Target: @${item.targetUsername}` : null,
                 item.ipAddress ? `IP: ${item.ipAddress}` : null,
               ].filter(Boolean);
-              const detailEntries = Object.entries(item.details ?? {}).map(
-                ([k, v]) => `${k}: ${String(v)}`,
-              );
+              const d = item.details ?? {};
+              const oldVal = d.oldValues ? formatGradeSnapshot(d.oldValues) : null;
+              const newVal = d.newValues ? formatGradeSnapshot(d.newValues) : null;
+              const detailEntries = Object.entries(d)
+                .filter(([k]) => !['oldValues', 'newValues', 'filename', 'sha256'].includes(k))
+                .map(([k, v]) =>
+                  typeof v === 'object' && v !== null
+                    ? `${k}: ${JSON.stringify(v)}`
+                    : `${k}: ${String(v)}`,
+                );
 
               return (
-                <div key={item.id} className="p-4 sm:px-5">
+                <div key={item.id} className="space-y-1.5 p-4 sm:px-5">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -161,11 +173,33 @@ export function AuditLogPanel() {
                       {formatTimestamp(item.createdAt)}
                     </time>
                   </div>
-                  <p className="mt-1 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                  <p className="font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
                     {summaryParts.join(' · ')}
                   </p>
+                  {(oldVal || newVal) && (
+                    <div className="space-y-0.5 rounded-xl bg-slate-50 p-2.5 font-mono text-xs text-slate-700 tabular-nums dark:bg-slate-950 dark:text-slate-300">
+                      {oldVal && (
+                        <p>
+                          <span className="text-red-700 dark:text-red-400">Old:</span> {oldVal}
+                        </p>
+                      )}
+                      {newVal && (
+                        <p>
+                          <span className="text-emerald-700 dark:text-emerald-400">New:</span> {newVal}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {typeof d.filename === 'string' && (
+                    <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                      File: {d.filename}
+                      {typeof d.sha256 === 'string'
+                        ? ` · SHA-256: ${d.sha256.slice(0, 16)}…`
+                        : ''}
+                    </p>
+                  )}
                   {detailEntries.length > 0 && (
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
                       {detailEntries.join(' · ')}
                     </p>
                   )}

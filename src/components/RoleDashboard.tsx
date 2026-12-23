@@ -1,4 +1,4 @@
-import { ArrowRight, Users, Link2, ScrollText, UserCheck } from 'lucide-react';
+import { ArrowRight, FileText, History, Link2, Scale, ScrollText, UserCheck, Users } from 'lucide-react';
 import { formatRoleLabel, formatTimestamp } from '../lib/format';
 import type { DashboardData } from '../types';
 import { RoadmapSection } from './RoadmapSection';
@@ -8,7 +8,7 @@ interface RoleDashboardProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  onNavigate?: (tab: 'users' | 'links' | 'audit') => void;
+  onNavigate?: (tab: 'results' | 'history' | 'scales' | 'users' | 'links' | 'audit') => void;
 }
 
 export function RoleDashboard({
@@ -63,11 +63,11 @@ export function RoleDashboard({
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
           {user.role === 'admin' &&
-            'Manage family accounts, link parents to students, reset temporary passwords, and review the sign-in and administration audit log.'}
+            'Manage family accounts, link parents to students, assign grading scales, inspect submitted result PDFs, and review the full audit log.'}
           {user.role === 'parent' &&
-            'This is your Phase 1 parent workspace. You can view only the students linked to your account by the family administrator.'}
+            'Review results, verified grades, examination PDFs, and activity history for the students linked to your account.'}
           {user.role === 'student' &&
-            'This is your Phase 1 student workspace. Your account records are isolated so only you and your linked parents can access them.'}
+            'Upload result PDFs, enter course grades using your assigned grading scale, and verify them when ready.'}
         </p>
       </section>
 
@@ -119,7 +119,29 @@ export function RoleDashboard({
           </div>
 
           {onNavigate && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <button
+                type="button"
+                onClick={() => onNavigate('results')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <FileText className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Results
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('scales')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Scale className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Grading Scales
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('users')}
@@ -204,11 +226,50 @@ export function RoleDashboard({
               ))}
             </div>
           )}
+          {onNavigate && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('results')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <FileText className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  View Results & PDFs
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('history')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <History className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Results Activity Log
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </section>
       )}
 
       {data.role === 'student' && (
         <section aria-labelledby="linked-parents-heading" className="space-y-4">
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('results')}
+              className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 sm:w-auto sm:min-w-[260px] dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+            >
+              <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                <FileText className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                My Results & PDFs
+              </span>
+              <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+            </button>
+          )}
           <h2
             id="linked-parents-heading"
             className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"

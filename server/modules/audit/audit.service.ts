@@ -55,6 +55,8 @@ export interface ListAuditLogsParams {
   limit: number;
   offset: number;
   action?: string;
+  actionPrefix?: string;
+  targetUserIds?: string[];
   outcome?: AuditOutcome;
   query?: string;
 }
@@ -82,6 +84,17 @@ export async function listAuditLogs(
   const conditions: string[] = [];
   const values: unknown[] = [];
 
+  if (params.targetUserIds) {
+    if (params.targetUserIds.length === 0) {
+      return { items: [], total: 0 };
+    }
+    values.push(params.targetUserIds);
+    conditions.push(`a.target_user_id = ANY($${values.length}::uuid[])`);
+  }
+  if (params.actionPrefix) {
+    values.push(`${params.actionPrefix}%`);
+    conditions.push(`a.action LIKE $${values.length}`);
+  }
   if (params.action && params.action !== 'all') {
     values.push(params.action);
     conditions.push(`a.action = $${values.length}`);

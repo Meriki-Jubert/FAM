@@ -14,6 +14,14 @@ import {
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
 import {
+  assignGradingScaleToStudent,
+  createGradingScale,
+  getGradingScaleById,
+  listGradingScales,
+  listStudentScaleAssignments,
+  updateGradingScale,
+} from '../modules/results/gradingScales.service.js';
+import {
   createParentStudentLink,
   createUser,
   deleteParentStudentLink,
@@ -51,6 +59,38 @@ const createLinkSchema = z.object({
 });
 
 const uuidSchema = z.string().uuid();
+
+const gradingScaleSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Scale name is required.').max(80),
+    scaleType: z.enum(['numeric', 'letter']),
+    maxScore: z.preprocess(
+      (v) => (v === '' || v === null || v === undefined ? null : v),
+      z.coerce.number().finite().positive('Maximum score must be greater than 0.').max(10000).nullable(),
+    ),
+    letterGrades: z.array(z.string().trim().min(1).max(12)).max(40).optional().default([]),
+    description: z.string().trim().max(240).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.scaleType === 'numeric' && data.maxScore === null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Numeric scales require a maximum score (for example 20 or 100).',
+        path: ['maxScore'],
+      });
+    }
+    if (data.scaleType === 'letter' && data.letterGrades.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Letter scales require at least one allowed grade letter.',
+        path: ['letterGrades'],
+      });
+    }
+  });
+
+const assignScaleSchema = z.object({
+  gradingScaleId: z.string().uuid('Select a valid grading scale.'),
+});
 
 function isPgUniqueViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
@@ -302,6 +342,158 @@ export function createAdminRouter(
 
     const result = await listAuditLogs(pool, { limit, offset, action, outcome, query });
     res.status(200).json({ ...result, limit, offset });
+  }));
+
+  router.get('/grading-scales', asyncHandler(async (_req, res) => {
+    const scales = await listGradingScales(pool);
+    res.status(200).json({ scales });
+  }));
+
+  router.post('/grading-scales', asyncHandler(async (req, res) => {
+    const parsed = gradingScaleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid grading scale.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const scale = await createGradingScale(pool, {
+        ...parsed.data,
+        createdBy: req.auth!.user.id,
+      });
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.grading_scale_created',
+        outcome: 'success',
+        details: {
+          scaleId: scale.id,
+          name: scale.name,
+          scaleType: scale.scaleType,
+          maxScore: scale.maxScore,
+          letterGrades: scale.letterGrades,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(201).json({ scale });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({
+          error: 'A grading scale with that name already exists.',
+          code: 'SCALE_EXISTS',
+        });
+        return;
+      }
+      throw err;
+    }
+  }));
+
+  router.put('/grading-scales/:id', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid grading scale ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = gradingScaleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid grading scale.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const scale = await updateGradingScale(pool, idCheck.data, parsed.data);
+      if (!scale) {
+        res.status(404).json({ error: 'Grading scale not found.', code: 'NOT_FOUND' });
+        return;
+      }
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.grading_scale_updated',
+        outcome: 'success',
+        details: {
+          scaleId: scale.id,
+          name: scale.name,
+          scaleType: scale.scaleType,
+          maxScore: scale.maxScore,
+          letterGrades: scale.letterGrades,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(200).json({ scale });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({
+          error: 'A grading scale with that name already exists.',
+          code: 'SCALE_EXISTS',
+        });
+        return;
+      }
+      throw err;
+    }
+  }));
+
+  router.get('/student-scales', asyncHandler(async (_req, res) => {
+    const assignments = await listStudentScaleAssignments(pool);
+    res.status(200).json({ assignments });
+  }));
+
+  router.put('/students/:id/grading-scale', asyncHandler(async (req, res) => {
+    const studentIdCheck = uuidSchema.safeParse(req.params.id);
+    if (!studentIdCheck.success) {
+      res.status(400).json({ error: 'Invalid student ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = assignScaleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid grading scale assignment.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const [student, scale] = await Promise.all([
+      getUserById(pool, studentIdCheck.data),
+      getGradingScaleById(pool, parsed.data.gradingScaleId),
+    ]);
+    if (!student || student.role !== 'student') {
+      res.status(404).json({ error: 'Student account not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (!scale) {
+      res.status(404).json({ error: 'Grading scale not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const assignment = await assignGradingScaleToStudent(
+      pool,
+      student.id,
+      scale.id,
+      req.auth!.user.id,
+    );
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: student.id,
+      action: 'admin.grading_scale_assigned',
+      outcome: 'success',
+      details: {
+        studentUsername: student.username,
+        gradingScaleId: scale.id,
+        gradingScaleName: scale.name,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({ assignment, scale });
   }));
 
   return router;

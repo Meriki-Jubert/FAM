@@ -1,8 +1,8 @@
-# Family Academic Management System (FAMS) — Phase 1 Foundation
+# Family Academic Management System (FAMS) — Phase 1 & 2
 
-Self-hosted, LAN-only academic management foundation built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, and an audit log.
+Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with grade verification, grading scales, and an audit log.
 
-No cloud services, Firebase, external CDNs, or reverse proxies are used. Results, GPA calculations, study timer, and AI features are intentionally deferred to later phases.
+No cloud services, Firebase, external CDNs, or reverse proxies are used. GPA calculations, charts, study timer, PDF auto-reading, and AI features are intentionally deferred to later phases.
 
 ---
 
@@ -11,7 +11,7 @@ No cloud services, Firebase, external CDNs, or reverse proxies are used. Results
 - **Containers**: `app` (Node.js 22 + Express + built React Vite PWA) and `database` (PostgreSQL 16 Alpine).
 - **Network**: Only `${APP_PORT}` (default `8443`) is published on the host LAN. PostgreSQL stays strictly inside the internal Docker network.
 - **HTTPS**: Express reads `cert.pem` and `key.pem` from `${CERTS_DIR}` mounted read-only at `/app/certs`. If either file is missing or invalid, the server stops immediately with a clear error and never falls back to HTTP.
-- **Persistent storage**: Named Docker volumes `fams_pgdata` (PostgreSQL) and `fams_storage` (reserved for future uploads). No bind mounts point to files inside this repository.
+- **Persistent storage**: Named Docker volumes `fams_pgdata` (PostgreSQL) and `fams_storage` (versioned result PDFs, random UUID filenames, verified writable by UID 1000 `node:node` on server boot). No bind mounts point to files inside this repository.
 - **Portainer CE compatible**: `docker-compose.yml` has no `env_file:` directive and passes every setting through `environment:` variables.
 
 ---
@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, and CSRF origin checks:
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, and grading scale validation (`/20`, `/100`, letter grades):
 ```bash
 npm test
 ```
@@ -174,7 +174,10 @@ Verified behaviors:
 - Students can access only their own record (`403` on other students)
 - Parents can access only linked students (`403` on unlinked students and immediately after unlink)
 - Parents and students receive `403` on all `/api/admin/*` endpoints
-- Audit logs record login success/failure, permission denials, password resets, status toggles, and family link changes
+- Audit logs record login success/failure, permission denials, password resets, status toggles, family link changes, and all Phase 2 result events (upload, replace, delete, grade edits with old/new values, verify/unverify)
+- Duplicate active PDFs per student (SHA-256) are blocked with `409 Conflict`; fake PDFs are rejected with `400 Bad Request`
+- Editing a verified grade or replacing a verified PDF automatically resets status to `unverified` until re-verified
+- Replaced and soft-deleted PDFs remain retained on disk and accessible to authorized parents/admins through authenticated routes
 
 ---
 
@@ -186,15 +189,23 @@ Verified behaviors:
   ```bash
   sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp
   ```
-- **Backups**: Periodically dump PostgreSQL from the running container:
+- **Backups**: Back up both PostgreSQL and the `fams_storage` PDF volume:
   ```bash
   docker compose exec -T database pg_dump -U fams_user fams > fams_backup_$(date +%F).sql
+  docker run --rm -v fams_storage:/data:ro -v "$PWD":/backup alpine tar czf /backup/fams_storage_$(date +%F).tar.gz -C /data .
   ```
+- **Storage ownership note**: On boot, FAMS runs a write probe inside `/app/storage/results`. If you ever restore `fams_storage` with root ownership, run `docker run --rm -v fams_storage:/data alpine chown -R 1000:1000 /data`.
 
 ---
 
-## Included Roles & Capabilities (Phase 1)
+## Included Roles & Capabilities (Phase 1 & Phase 2)
 
-- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, and filter/search the audit log.
-- **Parent**: View linked students and account settings (plus Auto/Light/Dark theme switcher).
-- **Student**: View own profile and linked parents/guardians, change password, and install FAMS to the home screen.
+- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, create and assign grading scales per student, review all submitted results and PDF versions, and filter/search the full audit log.
+- **Parent**: View linked students, filter results by student/year/semester/status, inspect and download PDFs (including archived/replaced versions and optionally soft-deleted records), review read-only grades with Verified/Unverified status, and read the scoped Results Activity Log.
+- **Student**: Upload PDF results (max 10 MB, validated by content, duplicate SHA-256 blocked), enter/edit/delete course grades validated against the assigned grading scale, view/download the PDF beside the grade form, verify grades, replace PDFs (keeping old versions), and soft-delete entries (keeping PDFs on disk).
+
+---
+
+## Upgrading from Phase 1 to Phase 2
+
+`001_initial_schema.sql` is untouched. On container start, FAMS automatically applies `002_results_and_grading_scales.sql` idempotently, preserving all existing users, family links, sessions, and audit logs, and seeding three default grading scales (`Scale /20`, `Scale /100`, `Letter Grades (A-F)`).

@@ -1,0 +1,1005 @@
+import crypto from 'node:crypto';
+import type pg from 'pg';
+import type { PublicUser } from '../../types.js';
+import type { GradingScaleType } from './gradingScales.service.js';
+
+export type ResultStatus = 'unverified' | 'verified';
+
+export interface ResultDocumentRecord {
+  id: string;
+  resultId: string;
+  studentId: string;
+  uploadedBy: string | null;
+  uploadedByUsername: string | null;
+  originalFilename: string;
+  storedFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  sha256Hash: string;
+  versionNumber: number;
+  isActive: boolean;
+  replacedAt: string | null;
+  deletedAt: string | null;
+  uploadedAt: string;
+}
+
+export interface ResultGradeRecord {
+  id: string;
+  resultId: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  mark: number | null;
+  grade: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcademicResultSummary {
+  id: string;
+  studentId: string;
+  studentUsername: string;
+  studentDisplayName: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  status: ResultStatus;
+  verifiedAt: string | null;
+  verifiedByUsername: string | null;
+  deletedAt: string | null;
+  gradingScaleId: string | null;
+  gradingScaleName: string | null;
+  gradingScaleType: GradingScaleType | null;
+  gradingScaleMaxScore: number | null;
+  gradingScaleLetterGrades: string[];
+  gradeCount: number;
+  currentDocument: {
+    id: string;
+    originalFilename: string;
+    fileSizeBytes: number;
+    sha256Hash: string;
+    versionNumber: number;
+    uploadedAt: string;
+    uploadedByUsername: string | null;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcademicResultDetail extends AcademicResultSummary {
+  grades: ResultGradeRecord[];
+  documents: ResultDocumentRecord[];
+}
+
+export async function findDuplicateActiveDocument(
+  pool: pg.Pool,
+  studentId: string,
+  sha256Hash: string,
+  excludeResultId?: string,
+): Promise<{
+  resultId: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  originalFilename: string;
+} | null> {
+  const values: unknown[] = [studentId, sha256Hash];
+  let excludeSql = '';
+  if (excludeResultId) {
+    values.push(excludeResultId);
+    excludeSql = `AND d.result_id <> $3`;
+  }
+  const res = await pool.query<{
+    result_id: string;
+    institution: string;
+    academic_year: string;
+    semester: string;
+    original_filename: string;
+  }>(
+    `SELECT d.result_id, r.institution, r.academic_year, r.semester, d.original_filename
+     FROM result_documents d
+     INNER JOIN academic_results r ON r.id = d.result_id
+     WHERE d.student_id = $1
+       AND d.sha256_hash = $2
+       AND d.is_active = TRUE
+       AND d.deleted_at IS NULL
+       AND r.deleted_at IS NULL
+       ${excludeSql}
+     LIMIT 1`,
+    values,
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    resultId: row.result_id,
+    institution: row.institution,
+    academicYear: row.academic_year,
+    semester: row.semester,
+    originalFilename: row.original_filename,
+  };
+}
+
+export async function createResultWithDocument(
+  pool: pg.Pool,
+  input: {
+    studentId: string;
+    uploadedBy: string;
+    institution: string;
+    academicYear: string;
+    semester: string;
+    gradingScaleId: string | null;
+    originalFilename: string;
+    storedFilename: string;
+    fileSizeBytes: number;
+    sha256Hash: string;
+  },
+): Promise<{ resultId: string; documentId: string }> {
+  const resultId = crypto.randomUUID();
+  const documentId = crypto.randomUUID();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO academic_results
+         (id, student_id, institution, academic_year, semester, grading_scale_id, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'unverified')`,
+      [
+        resultId,
+        input.studentId,
+        input.institution.trim(),
+        input.academicYear.trim(),
+        input.semester.trim(),
+        input.gradingScaleId,
+      ],
+    );
+    await client.query(
+      `INSERT INTO result_documents
+         (id, result_id, student_id, uploaded_by, original_filename, stored_filename,
+          mime_type, file_size_bytes, sha256_hash, version_number, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'application/pdf', $7, $8, 1, TRUE)`,
+      [
+        documentId,
+        resultId,
+        input.studentId,
+        input.uploadedBy,
+        input.originalFilename,
+        input.storedFilename,
+        input.fileSizeBytes,
+        input.sha256Hash,
+      ],
+    );
+    await client.query(
+      'UPDATE academic_results SET current_document_id = $2 WHERE id = $1',
+      [resultId, documentId],
+    );
+    await client.query('COMMIT');
+    return { resultId, documentId };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function replaceResultDocument(
+  pool: pg.Pool,
+  input: {
+    resultId: string;
+    studentId: string;
+    uploadedBy: string;
+    originalFilename: string;
+    storedFilename: string;
+    fileSizeBytes: number;
+    sha256Hash: string;
+  },
+): Promise<{
+  newDocumentId: string;
+  versionNumber: number;
+  previousDocument: { id: string; originalFilename: string; sha256Hash: string; versionNumber: number } | null;
+  wasVerified: boolean;
+}> {
+  const newDocumentId = crypto.randomUUID();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const resRow = await client.query<{ status: ResultStatus; current_document_id: string | null }>(
+      'SELECT status, current_document_id FROM academic_results WHERE id = $1 FOR UPDATE',
+      [input.resultId],
+    );
+    if (!resRow.rows[0]) {
+      throw new Error('RESULT_NOT_FOUND');
+    }
+    const wasVerified = resRow.rows[0].status === 'verified';
+
+    const prevDocRes = await client.query<{
+      id: string;
+      original_filename: string;
+      sha256_hash: string;
+      version_number: number;
+    }>(
+      `SELECT id, original_filename, sha256_hash, version_number
+       FROM result_documents
+       WHERE result_id = $1 AND is_active = TRUE
+       ORDER BY version_number DESC
+       LIMIT 1`,
+      [input.resultId],
+    );
+    const prevDoc = prevDocRes.rows[0] ?? null;
+
+    const maxVerRes = await client.query<{ max_ver: number }>(
+      'SELECT COALESCE(MAX(version_number), 0)::int AS max_ver FROM result_documents WHERE result_id = $1',
+      [input.resultId],
+    );
+    const versionNumber = (maxVerRes.rows[0]?.max_ver ?? 0) + 1;
+
+    // Keep replaced PDF row & file intact; mark archived (is_active = FALSE).
+    await client.query(
+      `UPDATE result_documents
+       SET is_active = FALSE, replaced_at = NOW()
+       WHERE result_id = $1 AND is_active = TRUE`,
+      [input.resultId],
+    );
+
+    await client.query(
+      `INSERT INTO result_documents
+         (id, result_id, student_id, uploaded_by, original_filename, stored_filename,
+          mime_type, file_size_bytes, sha256_hash, version_number, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, 'application/pdf', $7, $8, $9, TRUE)`,
+      [
+        newDocumentId,
+        input.resultId,
+        input.studentId,
+        input.uploadedBy,
+        input.originalFilename,
+        input.storedFilename,
+        input.fileSizeBytes,
+        input.sha256Hash,
+        versionNumber,
+      ],
+    );
+
+    // Replacing PDF on a verified result returns it to unverified until re-verified.
+    await client.query(
+      `UPDATE academic_results
+       SET current_document_id = $2,
+           status = 'unverified',
+           verified_at = NULL,
+           verified_by = NULL,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [input.resultId, newDocumentId],
+    );
+
+    await client.query('COMMIT');
+    return {
+      newDocumentId,
+      versionNumber,
+      previousDocument: prevDoc
+        ? {
+            id: prevDoc.id,
+            originalFilename: prevDoc.original_filename,
+            sha256Hash: prevDoc.sha256_hash,
+            versionNumber: prevDoc.version_number,
+          }
+        : null,
+      wasVerified,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function softDeleteResult(
+  pool: pg.Pool,
+  resultId: string,
+  deletedBy: string,
+): Promise<{
+  id: string;
+  studentId: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  status: ResultStatus;
+  documentCount: number;
+} | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const res = await client.query<{
+      id: string;
+      student_id: string;
+      institution: string;
+      academic_year: string;
+      semester: string;
+      status: ResultStatus;
+    }>(
+      `UPDATE academic_results
+       SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id, student_id, institution, academic_year, semester, status`,
+      [resultId, deletedBy],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    // Mark documents soft-deleted in DB while keeping files on disk permanently.
+    const docRes = await client.query(
+      `UPDATE result_documents
+       SET is_active = FALSE, deleted_at = NOW()
+       WHERE result_id = $1 AND deleted_at IS NULL`,
+      [resultId],
+    );
+
+    await client.query('COMMIT');
+    return {
+      id: row.id,
+      studentId: row.student_id,
+      institution: row.institution,
+      academicYear: row.academic_year,
+      semester: row.semester,
+      status: row.status,
+      documentCount: docRes.rowCount ?? 0,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+interface ResultSummaryRow {
+  id: string;
+  student_id: string;
+  student_username: string;
+  student_display_name: string;
+  institution: string;
+  academic_year: string;
+  semester: string;
+  status: ResultStatus;
+  verified_at: Date | null;
+  verified_by_username: string | null;
+  deleted_at: Date | null;
+  grading_scale_id: string | null;
+  grading_scale_name: string | null;
+  grading_scale_type: GradingScaleType | null;
+  grading_scale_max_score: string | null;
+  grading_scale_letter_grades: string[] | null;
+  grade_count: string;
+  doc_id: string | null;
+  doc_original_filename: string | null;
+  doc_file_size_bytes: string | null;
+  doc_sha256_hash: string | null;
+  doc_version_number: number | null;
+  doc_uploaded_at: Date | null;
+  doc_uploaded_by_username: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    studentUsername: row.student_username,
+    studentDisplayName: row.student_display_name,
+    institution: row.institution,
+    academicYear: row.academic_year,
+    semester: row.semester,
+    status: row.status,
+    verifiedAt: row.verified_at ? row.verified_at.toISOString() : null,
+    verifiedByUsername: row.verified_by_username,
+    deletedAt: row.deleted_at ? row.deleted_at.toISOString() : null,
+    gradingScaleId: row.grading_scale_id,
+    gradingScaleName: row.grading_scale_name,
+    gradingScaleType: row.grading_scale_type,
+    gradingScaleMaxScore: row.grading_scale_max_score !== null ? Number(row.grading_scale_max_score) : null,
+    gradingScaleLetterGrades: Array.isArray(row.grading_scale_letter_grades)
+      ? row.grading_scale_letter_grades
+      : [],
+    gradeCount: Number.parseInt(row.grade_count, 10) || 0,
+    currentDocument: row.doc_id
+      ? {
+          id: row.doc_id,
+          originalFilename: row.doc_original_filename ?? 'result.pdf',
+          fileSizeBytes: Number(row.doc_file_size_bytes ?? '0'),
+          sha256Hash: row.doc_sha256_hash ?? '',
+          versionNumber: row.doc_version_number ?? 1,
+          uploadedAt: row.doc_uploaded_at ? row.doc_uploaded_at.toISOString() : row.created_at.toISOString(),
+          uploadedByUsername: row.doc_uploaded_by_username,
+        }
+      : null,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+const SUMMARY_SELECT = `
+  SELECT
+    r.id,
+    r.student_id,
+    s.username AS student_username,
+    s.display_name AS student_display_name,
+    r.institution,
+    r.academic_year,
+    r.semester,
+    r.status,
+    r.verified_at,
+    vb.username AS verified_by_username,
+    r.deleted_at,
+    COALESCE(assigned_g.id, snap_g.id) AS grading_scale_id,
+    COALESCE(assigned_g.name, snap_g.name) AS grading_scale_name,
+    COALESCE(assigned_g.scale_type, snap_g.scale_type) AS grading_scale_type,
+    COALESCE(assigned_g.max_score, snap_g.max_score) AS grading_scale_max_score,
+    COALESCE(assigned_g.letter_grades, snap_g.letter_grades) AS grading_scale_letter_grades,
+    (SELECT COUNT(*)::text FROM result_grades rg WHERE rg.result_id = r.id) AS grade_count,
+    d.id AS doc_id,
+    d.original_filename AS doc_original_filename,
+    d.file_size_bytes::text AS doc_file_size_bytes,
+    d.sha256_hash AS doc_sha256_hash,
+    d.version_number AS doc_version_number,
+    d.uploaded_at AS doc_uploaded_at,
+    up.username AS doc_uploaded_by_username,
+    r.created_at,
+    r.updated_at
+  FROM academic_results r
+  INNER JOIN users s ON s.id = r.student_id
+  LEFT JOIN users vb ON vb.id = r.verified_by
+  LEFT JOIN student_grading_scales sgs ON sgs.student_id = r.student_id
+  LEFT JOIN grading_scales assigned_g ON assigned_g.id = sgs.grading_scale_id
+  LEFT JOIN grading_scales snap_g ON snap_g.id = r.grading_scale_id
+  LEFT JOIN result_documents d ON d.id = r.current_document_id
+  LEFT JOIN users up ON up.id = d.uploaded_by
+`;
+
+export async function listResultsForViewer(
+  pool: pg.Pool,
+  viewer: PublicUser,
+  filters: {
+    studentId?: string;
+    academicYear?: string;
+    semester?: string;
+    status?: ResultStatus;
+    includeDeleted?: boolean;
+  },
+): Promise<AcademicResultSummary[]> {
+  const conditions: string[] = [];
+  const values: unknown[] = [];
+
+  if (viewer.role === 'student') {
+    values.push(viewer.id);
+    conditions.push(`r.student_id = $${values.length}`);
+  } else if (viewer.role === 'parent') {
+    values.push(viewer.id);
+    conditions.push(
+      `EXISTS (
+         SELECT 1 FROM parent_student_links psl
+         WHERE psl.parent_id = $${values.length} AND psl.student_id = r.student_id
+       )`,
+    );
+  }
+
+  if (filters.studentId) {
+    values.push(filters.studentId);
+    conditions.push(`r.student_id = $${values.length}`);
+  }
+  if (filters.academicYear && filters.academicYear.trim() !== '' && filters.academicYear !== 'all') {
+    values.push(filters.academicYear.trim());
+    conditions.push(`r.academic_year = $${values.length}`);
+  }
+  if (filters.semester && filters.semester.trim() !== '' && filters.semester !== 'all') {
+    values.push(filters.semester.trim());
+    conditions.push(`r.semester = $${values.length}`);
+  }
+  if (filters.status) {
+    values.push(filters.status);
+    conditions.push(`r.status = $${values.length}`);
+  }
+  // Admin and linked parents may inspect soft-deleted results (archived PDFs remain retained).
+  if (!filters.includeDeleted || viewer.role === 'student') {
+    conditions.push('r.deleted_at IS NULL');
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const res = await pool.query<ResultSummaryRow>(
+    `${SUMMARY_SELECT} ${whereClause} ORDER BY r.updated_at DESC, r.created_at DESC`,
+    values,
+  );
+  return res.rows.map(mapSummary);
+}
+
+export async function getResultDetail(
+  pool: pg.Pool,
+  resultId: string,
+): Promise<AcademicResultDetail | null> {
+  const summaryRes = await pool.query<ResultSummaryRow>(
+    `${SUMMARY_SELECT} WHERE r.id = $1 LIMIT 1`,
+    [resultId],
+  );
+  const summaryRow = summaryRes.rows[0];
+  if (!summaryRow) return null;
+
+  const [gradesRes, docsRes] = await Promise.all([
+    pool.query<{
+      id: string;
+      result_id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT id, result_id, course_code, course_name, credit_value, mark, grade,
+              sort_order, created_at, updated_at
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
+      [resultId],
+    ),
+    pool.query<{
+      id: string;
+      result_id: string;
+      student_id: string;
+      uploaded_by: string | null;
+      uploaded_by_username: string | null;
+      original_filename: string;
+      stored_filename: string;
+      mime_type: string;
+      file_size_bytes: string;
+      sha256_hash: string;
+      version_number: number;
+      is_active: boolean;
+      replaced_at: Date | null;
+      deleted_at: Date | null;
+      uploaded_at: Date;
+    }>(
+      `SELECT
+         d.id, d.result_id, d.student_id, d.uploaded_by,
+         u.username AS uploaded_by_username,
+         d.original_filename, d.stored_filename, d.mime_type,
+         d.file_size_bytes::text, d.sha256_hash, d.version_number,
+         d.is_active, d.replaced_at, d.deleted_at, d.uploaded_at
+       FROM result_documents d
+       LEFT JOIN users u ON u.id = d.uploaded_by
+       WHERE d.result_id = $1
+       ORDER BY d.version_number DESC`,
+      [resultId],
+    ),
+  ]);
+
+  return {
+    ...mapSummary(summaryRow),
+    grades: gradesRes.rows.map((g) => ({
+      id: g.id,
+      resultId: g.result_id,
+      courseCode: g.course_code,
+      courseName: g.course_name,
+      creditValue: Number(g.credit_value),
+      mark: g.mark !== null ? Number(g.mark) : null,
+      grade: g.grade,
+      sortOrder: g.sort_order,
+      createdAt: g.created_at.toISOString(),
+      updatedAt: g.updated_at.toISOString(),
+    })),
+    documents: docsRes.rows.map((d) => ({
+      id: d.id,
+      resultId: d.result_id,
+      studentId: d.student_id,
+      uploadedBy: d.uploaded_by,
+      uploadedByUsername: d.uploaded_by_username,
+      originalFilename: d.original_filename,
+      storedFilename: d.stored_filename,
+      mimeType: d.mime_type,
+      fileSizeBytes: Number(d.file_size_bytes),
+      sha256Hash: d.sha256_hash,
+      versionNumber: d.version_number,
+      isActive: d.is_active,
+      replacedAt: d.replaced_at ? d.replaced_at.toISOString() : null,
+      deletedAt: d.deleted_at ? d.deleted_at.toISOString() : null,
+      uploadedAt: d.uploaded_at.toISOString(),
+    })),
+  };
+}
+
+export async function getDocumentForResult(
+  pool: pg.Pool,
+  resultId: string,
+  documentId?: string,
+): Promise<{
+  id: string;
+  resultId: string;
+  studentId: string;
+  originalFilename: string;
+  storedFilename: string;
+  sha256Hash: string;
+  fileSizeBytes: number;
+  versionNumber: number;
+} | null> {
+  const res = documentId
+    ? await pool.query<{
+        id: string;
+        result_id: string;
+        student_id: string;
+        original_filename: string;
+        stored_filename: string;
+        sha256_hash: string;
+        file_size_bytes: string;
+        version_number: number;
+      }>(
+        `SELECT id, result_id, student_id, original_filename, stored_filename,
+                sha256_hash, file_size_bytes::text, version_number
+         FROM result_documents
+         WHERE result_id = $1 AND id = $2
+         LIMIT 1`,
+        [resultId, documentId],
+      )
+    : await pool.query<{
+        id: string;
+        result_id: string;
+        student_id: string;
+        original_filename: string;
+        stored_filename: string;
+        sha256_hash: string;
+        file_size_bytes: string;
+        version_number: number;
+      }>(
+        `SELECT d.id, d.result_id, d.student_id, d.original_filename, d.stored_filename,
+                d.sha256_hash, d.file_size_bytes::text, d.version_number
+         FROM academic_results r
+         INNER JOIN result_documents d ON d.id = r.current_document_id
+         WHERE r.id = $1
+         LIMIT 1`,
+        [resultId],
+      );
+
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    resultId: row.result_id,
+    studentId: row.student_id,
+    originalFilename: row.original_filename,
+    storedFilename: row.stored_filename,
+    sha256Hash: row.sha256_hash,
+    fileSizeBytes: Number(row.file_size_bytes),
+    versionNumber: row.version_number,
+  };
+}
+
+export async function addGradeEntry(
+  pool: pg.Pool,
+  resultId: string,
+  input: {
+    courseCode: string;
+    courseName: string;
+    creditValue: number;
+    mark: number | null;
+    grade: string;
+  },
+): Promise<{ grade: ResultGradeRecord; wasVerified: boolean }> {
+  const id = crypto.randomUUID();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) throw new Error('RESULT_NOT_FOUND');
+    const wasVerified = rRes.rows[0].status === 'verified';
+
+    const orderRes = await client.query<{ next_order: number }>(
+      'SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS next_order FROM result_grades WHERE result_id = $1',
+      [resultId],
+    );
+
+    const gRes = await client.query<{
+      id: string;
+      result_id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `INSERT INTO result_grades
+         (id, result_id, course_code, course_name, credit_value, mark, grade, sort_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
+                 sort_order, created_at, updated_at`,
+      [
+        id,
+        resultId,
+        input.courseCode.trim().toUpperCase(),
+        input.courseName.trim(),
+        input.creditValue,
+        input.mark,
+        input.grade.trim(),
+        orderRes.rows[0]?.next_order ?? 0,
+      ],
+    );
+
+    await client.query(
+      `UPDATE academic_results
+       SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [resultId],
+    );
+
+    await client.query('COMMIT');
+    const g = gRes.rows[0];
+    return {
+      wasVerified,
+      grade: {
+        id: g.id,
+        resultId: g.result_id,
+        courseCode: g.course_code,
+        courseName: g.course_name,
+        creditValue: Number(g.credit_value),
+        mark: g.mark !== null ? Number(g.mark) : null,
+        grade: g.grade,
+        sortOrder: g.sort_order,
+        createdAt: g.created_at.toISOString(),
+        updatedAt: g.updated_at.toISOString(),
+      },
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateGradeEntry(
+  pool: pg.Pool,
+  resultId: string,
+  gradeId: string,
+  input: {
+    courseCode: string;
+    courseName: string;
+    creditValue: number;
+    mark: number | null;
+    grade: string;
+  },
+): Promise<{
+  oldValues: ResultGradeRecord;
+  newValues: ResultGradeRecord;
+  wasVerified: boolean;
+} | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const wasVerified = rRes.rows[0].status === 'verified';
+
+    const oldRes = await client.query<{
+      id: string;
+      result_id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT id, result_id, course_code, course_name, credit_value, mark, grade,
+              sort_order, created_at, updated_at
+       FROM result_grades
+       WHERE id = $1 AND result_id = $2
+       FOR UPDATE`,
+      [gradeId, resultId],
+    );
+    const oldRow = oldRes.rows[0];
+    if (!oldRow) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    const newRes = await client.query<typeof oldRow>(
+      `UPDATE result_grades
+       SET course_code = $3,
+           course_name = $4,
+           credit_value = $5,
+           mark = $6,
+           grade = $7,
+           updated_at = NOW()
+       WHERE id = $1 AND result_id = $2
+       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
+                 sort_order, created_at, updated_at`,
+      [
+        gradeId,
+        resultId,
+        input.courseCode.trim().toUpperCase(),
+        input.courseName.trim(),
+        input.creditValue,
+        input.mark,
+        input.grade.trim(),
+      ],
+    );
+    const newRow = newRes.rows[0];
+
+    await client.query(
+      `UPDATE academic_results
+       SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [resultId],
+    );
+
+    await client.query('COMMIT');
+    const mapG = (g: typeof oldRow): ResultGradeRecord => ({
+      id: g.id,
+      resultId: g.result_id,
+      courseCode: g.course_code,
+      courseName: g.course_name,
+      creditValue: Number(g.credit_value),
+      mark: g.mark !== null ? Number(g.mark) : null,
+      grade: g.grade,
+      sortOrder: g.sort_order,
+      createdAt: g.created_at.toISOString(),
+      updatedAt: g.updated_at.toISOString(),
+    });
+    return {
+      oldValues: mapG(oldRow),
+      newValues: mapG(newRow),
+      wasVerified,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteGradeEntry(
+  pool: pg.Pool,
+  resultId: string,
+  gradeId: string,
+): Promise<{ deleted: ResultGradeRecord; wasVerified: boolean } | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const wasVerified = rRes.rows[0].status === 'verified';
+
+    const delRes = await client.query<{
+      id: string;
+      result_id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `DELETE FROM result_grades
+       WHERE id = $1 AND result_id = $2
+       RETURNING id, result_id, course_code, course_name, credit_value, mark, grade,
+                 sort_order, created_at, updated_at`,
+      [gradeId, resultId],
+    );
+    const row = delRes.rows[0];
+    if (!row) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    await client.query(
+      `UPDATE academic_results
+       SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [resultId],
+    );
+
+    await client.query('COMMIT');
+    return {
+      wasVerified,
+      deleted: {
+        id: row.id,
+        resultId: row.result_id,
+        courseCode: row.course_code,
+        courseName: row.course_name,
+        creditValue: Number(row.credit_value),
+        mark: row.mark !== null ? Number(row.mark) : null,
+        grade: row.grade,
+        sortOrder: row.sort_order,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      },
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function verifyResult(
+  pool: pg.Pool,
+  resultId: string,
+  verifiedBy: string,
+): Promise<
+  | { ok: true; verifiedAt: string; gradeCount: number }
+  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES'; error: string }
+> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ id: string }>(
+      'SELECT id FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
+    }
+
+    const gCountRes = await client.query<{ count: string }>(
+      'SELECT COUNT(*)::text AS count FROM result_grades WHERE result_id = $1',
+      [resultId],
+    );
+    const gradeCount = Number.parseInt(gCountRes.rows[0]?.count ?? '0', 10);
+    if (gradeCount === 0) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'NO_GRADES',
+        error: 'Add at least one course grade before verifying this result.',
+      };
+    }
+
+    const upRes = await client.query<{ verified_at: Date }>(
+      `UPDATE academic_results
+       SET status = 'verified', verified_at = NOW(), verified_by = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING verified_at`,
+      [resultId, verifiedBy],
+    );
+    await client.query('COMMIT');
+    return {
+      ok: true,
+      verifiedAt: upRes.rows[0].verified_at.toISOString(),
+      gradeCount,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}

@@ -19,6 +19,13 @@ export function formatTimestamp(iso: string | null): string {
   }).format(date);
 }
 
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 const ACTION_LABELS: Record<string, string> = {
   'system.seed_admin': 'Initial admin created',
   'auth.login_success': 'Sign-in succeeded',
@@ -35,11 +42,34 @@ const ACTION_LABELS: Record<string, string> = {
   'admin.password_reset': 'Password reset',
   'admin.link_created': 'Family link created',
   'admin.link_removed': 'Family link removed',
+  'admin.grading_scale_created': 'Grading scale created',
+  'admin.grading_scale_updated': 'Grading scale updated',
+  'admin.grading_scale_assigned': 'Grading scale assigned',
+  'result.uploaded': 'Result PDF uploaded',
+  'result.replaced': 'Result PDF replaced',
+  'result.deleted': 'Result deleted (PDF kept)',
+  'result.grade_added': 'Grade added',
+  'result.grade_updated': 'Grade edited',
+  'result.grade_deleted': 'Grade deleted',
+  'result.verified': 'Grades verified',
+  'result.unverified': 'Returned to unverified',
 };
 
 export function formatAuditAction(action: string): string {
   return ACTION_LABELS[action] ?? action;
 }
+
+export const RESULT_AUDIT_ACTION_OPTIONS = [
+  { value: 'all', label: 'All result events' },
+  { value: 'result.uploaded', label: 'Result PDF uploaded' },
+  { value: 'result.replaced', label: 'Result PDF replaced' },
+  { value: 'result.deleted', label: 'Result deleted' },
+  { value: 'result.grade_added', label: 'Grade added' },
+  { value: 'result.grade_updated', label: 'Grade edited' },
+  { value: 'result.grade_deleted', label: 'Grade deleted' },
+  { value: 'result.verified', label: 'Grades verified' },
+  { value: 'result.unverified', label: 'Returned to unverified' },
+];
 
 export const AUDIT_ACTION_OPTIONS = [
   { value: 'all', label: 'All events' },
@@ -56,4 +86,19 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'admin.password_reset', label: 'Password reset' },
   { value: 'admin.link_created', label: 'Family link created' },
   { value: 'admin.link_removed', label: 'Family link removed' },
+  { value: 'admin.grading_scale_created', label: 'Grading scale created' },
+  { value: 'admin.grading_scale_updated', label: 'Grading scale updated' },
+  { value: 'admin.grading_scale_assigned', label: 'Grading scale assigned' },
+  ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
+
+export function formatGradeSnapshot(value: unknown): string {
+  if (!value || typeof value !== 'object') return String(value ?? '');
+  const obj = value as Record<string, unknown>;
+  const code = obj.courseCode ? String(obj.courseCode) : '';
+  const name = obj.courseName ? String(obj.courseName) : '';
+  const credit = obj.creditValue !== undefined ? `${obj.creditValue} cr` : '';
+  const mark = obj.mark !== null && obj.mark !== undefined ? `mark ${obj.mark}` : '';
+  const grade = obj.grade ? `grade ${obj.grade}` : '';
+  return [code, name, credit, mark, grade].filter(Boolean).join(' · ');
+}

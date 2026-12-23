@@ -5,6 +5,7 @@ export interface AppConfig {
   nodeEnv: string;
   port: number;
   certsPath: string;
+  storageDir: string;
   staticDir: string;
   databaseUrl: string;
   sessionCookieName: string;
@@ -50,6 +51,7 @@ export function buildDatabaseUrl(env: NodeJS.ProcessEnv): string {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const port = parsePositiveInt(env.APP_PORT ?? env.PORT, 8443, 'APP_PORT');
   const certsPath = path.resolve(env.CERTS_PATH || path.join(process.cwd(), 'certs'));
+  const storageDir = path.resolve(env.STORAGE_DIR || path.join(process.cwd(), 'storage'));
   const staticDir = path.resolve(env.STATIC_DIR || path.join(process.cwd(), 'dist'));
   const sessionTtlHours = parsePositiveInt(env.SESSION_TTL_HOURS, 168, 'SESSION_TTL_HOURS');
   const loginRateLimitWindowMinutes = parsePositiveInt(
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     nodeEnv: env.NODE_ENV ?? 'production',
     port,
     certsPath,
+    storageDir,
     staticDir,
     databaseUrl: buildDatabaseUrl(env),
     sessionCookieName: (env.SESSION_COOKIE_NAME || 'fams_session').trim(),

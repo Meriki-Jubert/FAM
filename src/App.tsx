@@ -1,13 +1,26 @@
-import { Home, Link2, LogOut, ScrollText, User as UserIcon, Users } from 'lucide-react';
+import {
+  FileText,
+  History,
+  Home,
+  Link2,
+  LogOut,
+  Scale,
+  ScrollText,
+  User as UserIcon,
+  Users,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
 import { AuditLogPanel } from './components/admin/AuditLogPanel';
+import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
 import { LinksPanel } from './components/admin/LinksPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
 import { ChangePasswordView } from './components/ChangePasswordView';
 import { LoginView } from './components/LoginView';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { ResultAuditLogPanel } from './components/results/ResultAuditLogPanel';
+import { ResultsPanel } from './components/results/ResultsPanel';
 import { RoleDashboard } from './components/RoleDashboard';
 import { ThemeToggle } from './components/ThemeToggle';
 import { useTheme } from './hooks/useTheme';
@@ -15,12 +28,13 @@ import { ApiError, apiRequest } from './lib/api';
 import { formatRoleLabel } from './lib/format';
 import type { DashboardData, User } from './types';
 
-type AppTab = 'home' | 'users' | 'links' | 'audit' | 'account';
+type AppTab = 'home' | 'results' | 'history' | 'scales' | 'users' | 'links' | 'audit' | 'account';
 
 interface NavItem {
   id: AppTab;
   label: string;
   Icon: typeof Home;
+  activeGroup?: AppTab[];
 }
 
 export default function App() {
@@ -156,19 +170,47 @@ export default function App() {
     );
   }
 
-  const navItems: NavItem[] =
+  const desktopNavItems: NavItem[] =
     user.role === 'admin'
       ? [
           { id: 'home', label: 'Overview', Icon: Home },
+          { id: 'results', label: 'Results', Icon: FileText },
+          { id: 'scales', label: 'Scales', Icon: Scale },
           { id: 'users', label: 'Users', Icon: Users },
           { id: 'links', label: 'Links', Icon: Link2 },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
-      : [
+      : user.role === 'parent'
+        ? [
+            { id: 'home', label: 'Overview', Icon: Home },
+            { id: 'results', label: 'Results', Icon: FileText },
+            { id: 'history', label: 'History', Icon: History },
+            { id: 'account', label: 'Account', Icon: UserIcon },
+          ]
+        : [
+            { id: 'home', label: 'Overview', Icon: Home },
+            { id: 'results', label: 'Results', Icon: FileText },
+            { id: 'account', label: 'Account', Icon: UserIcon },
+          ];
+
+  const mobileNavItems: NavItem[] =
+    user.role === 'admin'
+      ? [
           { id: 'home', label: 'Overview', Icon: Home },
+          { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'scales'] },
+          { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
+          { id: 'audit', label: 'Audit', Icon: ScrollText },
           { id: 'account', label: 'Account', Icon: UserIcon },
-        ];
+        ]
+      : desktopNavItems;
+
+  const mobileGridClass =
+    mobileNavItems.length === 5
+      ? 'grid-cols-5'
+      : mobileNavItems.length === 4
+        ? 'grid-cols-4'
+        : 'grid-cols-3';
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1220] dark:text-slate-100">
@@ -184,7 +226,7 @@ export default function App() {
           </div>
 
           <nav className="flex-1 space-y-1 p-4" aria-label="Main navigation">
-            {navItems.map(({ id, label, Icon }) => {
+            {desktopNavItems.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (
                 <button
@@ -230,7 +272,7 @@ export default function App() {
                 FAMS
               </span>
               <span className="hidden truncate text-sm font-medium text-slate-600 lg:inline dark:text-slate-400">
-                {navItems.find((item) => item.id === activeTab)?.label ?? 'Overview'}
+                {desktopNavItems.find((item) => item.id === activeTab)?.label ?? 'Overview'}
               </span>
             </div>
 
@@ -242,19 +284,94 @@ export default function App() {
 
           {/* Main Workspace */}
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 lg:pb-10 lg:pt-8">
+            {/* Compact Mobile Sub-Tabs for Admin */}
+            {user.role === 'admin' && (activeTab === 'results' || activeTab === 'scales') && (
+              <div
+                className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                role="tablist"
+                aria-label="Results sections"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'results'}
+                  onClick={() => setActiveTab('results')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'results'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Results
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'scales'}
+                  onClick={() => setActiveTab('scales')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'scales'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Grading Scales
+                </button>
+              </div>
+            )}
+
+            {user.role === 'admin' && (activeTab === 'users' || activeTab === 'links') && (
+              <div
+                className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                role="tablist"
+                aria-label="User management sections"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'users'}
+                  onClick={() => setActiveTab('users')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'users'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Users
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'links'}
+                  onClick={() => setActiveTab('links')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'links'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Family Links
+                </button>
+              </div>
+            )}
+
             {activeTab === 'home' && (
               <RoleDashboard
                 data={dashboardData}
                 loading={dashboardLoading}
                 error={dashboardError}
                 onRetry={() => void loadDashboard()}
-                onNavigate={
-                  user.role === 'admin'
-                    ? (tab) => setActiveTab(tab)
-                    : undefined
-                }
+                onNavigate={(tab) => setActiveTab(tab)}
               />
             )}
+
+            {activeTab === 'results' && <ResultsPanel currentUser={user} />}
+
+            {activeTab === 'history' && user.role === 'parent' && (
+              <ResultAuditLogPanel currentUser={user} />
+            )}
+
+            {activeTab === 'scales' && user.role === 'admin' && <GradingScalesPanel />}
 
             {activeTab === 'users' && user.role === 'admin' && (
               <UsersPanel currentUser={user} onDataChanged={() => void loadDashboard()} />
@@ -279,18 +396,14 @@ export default function App() {
         </div>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation (within 15% sticky viewport budget) */}
+      {/* Fixed Mobile Bottom Navigation (<= 5 tabs) */}
       <nav
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 pb-safe backdrop-blur-md lg:hidden dark:border-slate-800 dark:bg-slate-900/95"
       >
-        <div
-          className={`grid h-16 items-center ${
-            navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-2'
-          }`}
-        >
-          {navItems.map(({ id, label, Icon }) => {
-            const active = activeTab === id;
+        <div className={`grid h-16 items-center ${mobileGridClass}`}>
+          {mobileNavItems.map(({ id, label, Icon, activeGroup }) => {
+            const active = activeGroup ? activeGroup.includes(activeTab) : activeTab === id;
             return (
               <button
                 key={id}

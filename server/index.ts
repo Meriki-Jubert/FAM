@@ -5,6 +5,7 @@ import { runMigrations } from './db/migrate.js';
 import { createPool, waitForDatabase } from './db/pool.js';
 import { ensureInitialAdmin } from './db/seed.js';
 import { purgeExpiredSessions } from './modules/auth/session.js';
+import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
 import { loadTlsCredentials } from './tls.js';
 
 async function main(): Promise<void> {
@@ -12,6 +13,10 @@ async function main(): Promise<void> {
 
   // Fail fast immediately if TLS certificates are missing or invalid. Never fall back to HTTP.
   const tls = loadTlsCredentials(config.certsPath);
+
+  // Confirm fams_storage volume is writable by the running container user (node).
+  const storage = createStorageHandle(config.storageDir);
+  ensureStorageWritable(storage);
 
   const pool = createPool(config.databaseUrl);
   await waitForDatabase(pool);
@@ -36,6 +41,7 @@ async function main(): Promise<void> {
 
   const app = createApp({
     pool,
+    storage,
     staticDir: config.staticDir,
     sessionCookieName: config.sessionCookieName,
     sessionTtlHours: config.sessionTtlHours,

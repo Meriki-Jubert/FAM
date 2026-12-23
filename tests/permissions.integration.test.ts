@@ -1,55 +1,93 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { createApp } from '../server/app.js';
 import { runMigrations } from '../server/db/migrate.js';
 import { ensureInitialAdmin } from '../server/db/seed.js';
+import { createStorageHandle, type StorageHandle } from '../server/modules/results/storage.js';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL || '';
 
+function makeMinimalValidPdf(tag: string): Buffer {
+  return Buffer.from(
+    [
+      '%PDF-1.4',
+      '1 0 obj',
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      'endobj',
+      '2 0 obj',
+      `<< /Type /Pages /Count 0 /Kids [] /Comment (${tag}) >>`,
+      'endobj',
+      'trailer',
+      '<< /Root 1 0 R >>',
+      '%%EOF',
+      '',
+    ].join('\n'),
+    'latin1',
+  );
+}
+
 if (!testDatabaseUrl) {
-  describe('PostgreSQL auth and RBAC integration tests', { skip: 'Set TEST_DATABASE_URL to run PostgreSQL integration tests.' }, () => {
+  describe('PostgreSQL auth, RBAC, and Phase 2 results integration tests', { skip: 'Set TEST_DATABASE_URL to run PostgreSQL integration tests.' }, () => {
     it('requires a running PostgreSQL instance', () => {
       assert.ok(true);
     });
   });
 } else {
-  describe('PostgreSQL auth and RBAC integration tests', () => {
+  describe('PostgreSQL auth, RBAC, and Phase 2 results integration tests', () => {
     let pool: pg.Pool;
     let server: http.Server;
     let baseUrl: string;
+    let storageDir: string;
+    let storage: StorageHandle;
 
     const COOKIE_NAME = 'fams_test_session';
 
     async function api(
-      path: string,
+      routePath: string,
       options: {
         method?: string;
         cookie?: string;
         body?: Record<string, unknown>;
+        formData?: FormData;
       } = {},
     ) {
       const headers: Record<string, string> = {};
       if (options.cookie) headers.cookie = options.cookie;
-      if (options.body) headers['content-type'] = 'application/json';
+      let body: BodyInit | undefined;
+      if (options.formData) {
+        body = options.formData;
+      } else if (options.body) {
+        headers['content-type'] = 'application/json';
+        body = JSON.stringify(options.body);
+      }
 
-      const res = await fetch(`${baseUrl}${path}`, {
+      const res = await fetch(`${baseUrl}${routePath}`, {
         method: options.method ?? 'GET',
         headers,
-        body: options.body ? JSON.stringify(options.body) : undefined,
+        body,
       });
 
-      const text = await res.text();
+      const contentType = res.headers.get('content-type') ?? '';
       let json: Record<string, unknown> = {};
-      try {
-        json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-      } catch {
-        json = {};
+      let rawBuffer: Buffer | null = null;
+      if (contentType.includes('application/pdf')) {
+        rawBuffer = Buffer.from(await res.arrayBuffer());
+      } else {
+        const text = await res.text();
+        try {
+          json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        } catch {
+          json = {};
+        }
       }
       const setCookie = res.headers.get('set-cookie') ?? '';
-      return { status: res.status, json, setCookie, headers: res.headers };
+      return { status: res.status, json, rawBuffer, setCookie, headers: res.headers };
     }
 
     function extractCookiePair(setCookie: string): string {
@@ -57,8 +95,13 @@ if (!testDatabaseUrl) {
     }
 
     before(async () => {
+      storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fams-int-storage-'));
+      storage = createStorageHandle(storageDir);
+
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
-      await pool.query('DROP TABLE IF EXISTS audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE');
+      await pool.query(
+        'DROP TABLE IF EXISTS result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+      );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
         username: 'admin',
@@ -68,6 +111,7 @@ if (!testDatabaseUrl) {
 
       const app = createApp({
         pool,
+        storage,
         staticDir: '/nonexistent-static-dir',
         sessionCookieName: COOKIE_NAME,
         sessionTtlHours: 24,
@@ -91,6 +135,9 @@ if (!testDatabaseUrl) {
       }
       if (pool) {
         await pool.end();
+      }
+      if (storageDir) {
+        fs.rmSync(storageDir, { recursive: true, force: true });
       }
     });
 
@@ -262,6 +309,273 @@ if (!testDatabaseUrl) {
       assert.ok(actions.includes('admin.user_disabled'));
       assert.ok(actions.includes('admin.link_created'));
       assert.ok(actions.includes('admin.link_removed'));
+    });
+
+    it('enforces Phase 2 PDF validation, duplicates, grading scales, verification, retention, and RBAC', async () => {
+      const adminLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { username: 'admin', password: 'AdminPassword123!' },
+      });
+      const adminCookie = extractCookiePair(adminLogin.setCookie);
+
+      const createUser = async (username: string, role: 'parent' | 'student', password: string) => {
+        const res = await api('/api/admin/users', {
+          method: 'POST',
+          cookie: adminCookie,
+          body: { username, displayName: username, role, password, mustChangePassword: false },
+        });
+        assert.equal(res.status, 201);
+        return (res.json.user as { id: string }).id;
+      };
+
+      const p2StudentId = await createUser('p2student', 'student', 'P2StudentPass1!');
+      const p2OtherStudentId = await createUser('p2other', 'student', 'P2OtherPass1!');
+      const p2ParentId = await createUser('p2parent', 'parent', 'P2ParentPass1!');
+
+      // Link p2parent ONLY to p2student
+      assert.equal(
+        (
+          await api('/api/admin/links', {
+            method: 'POST',
+            cookie: adminCookie,
+            body: { parentId: p2ParentId, studentId: p2StudentId, relationship: 'Father' },
+          })
+        ).status,
+        201,
+      );
+
+      // Admin assigns Scale /20 to p2student
+      const scalesRes = await api('/api/admin/grading-scales', { cookie: adminCookie });
+      assert.equal(scalesRes.status, 200);
+      const scale20 = (scalesRes.json.scales as Array<{ id: string; maxScore: number | null }>).find(
+        (s) => s.maxScore === 20,
+      );
+      assert.ok(scale20, 'Expected seeded /20 grading scale');
+
+      assert.equal(
+        (
+          await api(`/api/admin/students/${p2StudentId}/grading-scale`, {
+            method: 'PUT',
+            cookie: adminCookie,
+            body: { gradingScaleId: scale20.id },
+          })
+        ).status,
+        200,
+      );
+
+      const studentCookie = extractCookiePair(
+        (
+          await api('/api/auth/login', {
+            method: 'POST',
+            body: { username: 'p2student', password: 'P2StudentPass1!' },
+          })
+        ).setCookie,
+      );
+      const otherCookie = extractCookiePair(
+        (
+          await api('/api/auth/login', {
+            method: 'POST',
+            body: { username: 'p2other', password: 'P2OtherPass1!' },
+          })
+        ).setCookie,
+      );
+      const parentCookie = extractCookiePair(
+        (
+          await api('/api/auth/login', {
+            method: 'POST',
+            body: { username: 'p2parent', password: 'P2ParentPass1!' },
+          })
+        ).setCookie,
+      );
+
+      // Non-students cannot upload results
+      const parentUpload = new FormData();
+      parentUpload.append('institution', 'Test College');
+      parentUpload.append('academicYear', '2025-2026');
+      parentUpload.append('semester', 'Semester 1');
+      parentUpload.append('pdf', new Blob([makeMinimalValidPdf('P')], { type: 'application/pdf' }), 'p.pdf');
+      assert.equal(
+        (await api('/api/results', { method: 'POST', cookie: parentCookie, formData: parentUpload })).status,
+        403,
+      );
+
+      // Rejects fake PDF containing HTML
+      const fakePdfForm = new FormData();
+      fakePdfForm.append('institution', 'Test College');
+      fakePdfForm.append('academicYear', '2025-2026');
+      fakePdfForm.append('semester', 'Semester 1');
+      fakePdfForm.append(
+        'pdf',
+        new Blob(['<html>not a real pdf</html>'], { type: 'application/pdf' }),
+        'fake.pdf',
+      );
+      assert.equal(
+        (await api('/api/results', { method: 'POST', cookie: studentCookie, formData: fakePdfForm })).status,
+        400,
+      );
+
+      // Valid PDF upload succeeds
+      const pdfV1 = makeMinimalValidPdf('Version 1');
+      const uploadForm = new FormData();
+      uploadForm.append('institution', 'National Polytechnic');
+      uploadForm.append('academicYear', '2025-2026');
+      uploadForm.append('semester', 'Semester 1');
+      uploadForm.append('pdf', new Blob([pdfV1], { type: 'application/pdf' }), 'sem1.pdf');
+
+      const uploadRes = await api('/api/results', {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: uploadForm,
+      });
+      assert.equal(uploadRes.status, 201);
+      const createdResult = uploadRes.json.result as {
+        id: string;
+        status: string;
+        documents: Array<{ id: string; versionNumber: number }>;
+      };
+      assert.equal(createdResult.status, 'unverified');
+      const resultId = createdResult.id;
+      const docV1Id = createdResult.documents[0].id;
+
+      // Duplicate SHA-256 upload by same student is blocked with 409
+      const dupForm = new FormData();
+      dupForm.append('institution', 'National Polytechnic');
+      dupForm.append('academicYear', '2025-2026');
+      dupForm.append('semester', 'Semester 1');
+      dupForm.append('pdf', new Blob([pdfV1], { type: 'application/pdf' }), 'copy.pdf');
+      assert.equal(
+        (await api('/api/results', { method: 'POST', cookie: studentCookie, formData: dupForm })).status,
+        409,
+      );
+
+      // Unauthenticated and unlinked PDF access blocked
+      assert.equal((await api(`/api/results/${resultId}/pdf`)).status, 401);
+      assert.equal((await api(`/api/results/${resultId}`, { cookie: otherCookie })).status, 403);
+      assert.equal((await api(`/api/results/${resultId}/pdf`, { cookie: otherCookie })).status, 403);
+
+      // Grading scale rejects out-of-range mark (25 > 20)
+      assert.equal(
+        (
+          await api(`/api/results/${resultId}/grades`, {
+            method: 'POST',
+            cookie: studentCookie,
+            body: {
+              courseCode: 'MTH101',
+              courseName: 'Calculus I',
+              creditValue: 4,
+              mark: 25,
+              grade: '25/20',
+            },
+          })
+        ).status,
+        400,
+      );
+
+      // Add valid grade
+      const addGradeRes = await api(`/api/results/${resultId}/grades`, {
+        method: 'POST',
+        cookie: studentCookie,
+        body: {
+          courseCode: 'MTH101',
+          courseName: 'Calculus I',
+          creditValue: 4,
+          mark: 15,
+          grade: '15/20',
+        },
+      });
+      assert.equal(addGradeRes.status, 201);
+      const gradeId = (addGradeRes.json.grade as { id: string }).id;
+
+      // Student verifies result
+      const verifyRes = await api(`/api/results/${resultId}/verify`, {
+        method: 'POST',
+        cookie: studentCookie,
+      });
+      assert.equal(verifyRes.status, 200);
+      assert.equal((verifyRes.json.result as { status: string }).status, 'verified');
+
+      // Editing a verified grade returns result to unverified
+      const editGradeRes = await api(`/api/results/${resultId}/grades/${gradeId}`, {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: {
+          courseCode: 'MTH101',
+          courseName: 'Calculus I',
+          creditValue: 4,
+          mark: 17.5,
+          grade: '17.5/20',
+        },
+      });
+      assert.equal(editGradeRes.status, 200);
+      assert.equal((editGradeRes.json.result as { status: string }).status, 'unverified');
+
+      // Re-verify
+      assert.equal(
+        (await api(`/api/results/${resultId}/verify`, { method: 'POST', cookie: studentCookie })).status,
+        200,
+      );
+
+      // Replace PDF resets status to unverified and keeps old PDF readable
+      const pdfV2 = makeMinimalValidPdf('Version 2');
+      const replaceForm = new FormData();
+      replaceForm.append('pdf', new Blob([pdfV2], { type: 'application/pdf' }), 'sem1-v2.pdf');
+      const replaceRes = await api(`/api/results/${resultId}/replace-pdf`, {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: replaceForm,
+      });
+      assert.equal(replaceRes.status, 200);
+      assert.equal((replaceRes.json.result as { status: string }).status, 'unverified');
+
+      // Linked parent can download both old v1 and current v2 PDFs
+      const v1Download = await api(`/api/results/${resultId}/documents/${docV1Id}/pdf?download=1`, {
+        cookie: parentCookie,
+      });
+      assert.equal(v1Download.status, 200);
+      assert.deepEqual(v1Download.rawBuffer, pdfV1);
+      assert.match(v1Download.headers.get('content-disposition') ?? '', /attachment/i);
+
+      const v2Stream = await api(`/api/results/${resultId}/pdf`, { cookie: parentCookie });
+      assert.equal(v2Stream.status, 200);
+      assert.deepEqual(v2Stream.rawBuffer, pdfV2);
+
+      // Linked parent sees result audit logs including old/new values; student gets 403
+      assert.equal((await api('/api/results/audit-logs', { cookie: studentCookie })).status, 403);
+      assert.equal(
+        (await api(`/api/results/audit-logs?studentId=${p2OtherStudentId}`, { cookie: parentCookie }))
+          .status,
+        403,
+      );
+      const parentAudit = await api(`/api/results/audit-logs?studentId=${p2StudentId}&limit=50`, {
+        cookie: parentCookie,
+      });
+      assert.equal(parentAudit.status, 200);
+      const auditItems = parentAudit.json.items as Array<{
+        action: string;
+        details?: { oldValues?: { mark?: number }; newValues?: { mark?: number } };
+      }>;
+      const gradeEditEvent = auditItems.find((i) => i.action === 'result.grade_updated');
+      assert.ok(gradeEditEvent, 'Expected result.grade_updated audit entry');
+      assert.equal(gradeEditEvent?.details?.oldValues?.mark, 15);
+      assert.equal(gradeEditEvent?.details?.newValues?.mark, 17.5);
+
+      // Soft-delete keeps PDF file accessible to linked parent/admin with includeDeleted=1
+      assert.equal(
+        (await api(`/api/results/${resultId}`, { method: 'DELETE', cookie: studentCookie })).status,
+        200,
+      );
+      const studentActive = await api('/api/results', { cookie: studentCookie });
+      assert.equal((studentActive.json.results as Array<unknown>).length, 0);
+
+      const parentWithDeleted = await api('/api/results?includeDeleted=1', { cookie: parentCookie });
+      assert.equal(parentWithDeleted.status, 200);
+      assert.equal((parentWithDeleted.json.results as Array<{ id: string }>).length, 1);
+
+      const deletedPdfStillServed = await api(`/api/results/${resultId}/pdf`, {
+        cookie: parentCookie,
+      });
+      assert.equal(deletedPdfStillServed.status, 200);
+      assert.deepEqual(deletedPdfStillServed.rawBuffer, pdfV2);
     });
 
     it('rate limits repeated failed login attempts', async () => {

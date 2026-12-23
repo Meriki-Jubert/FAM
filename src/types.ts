@@ -1,6 +1,8 @@
 export type UserRole = 'admin' | 'parent' | 'student';
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type AuditOutcome = 'success' | 'failure' | 'denied';
+export type GradingScaleType = 'numeric' | 'letter';
+export type ResultStatus = 'unverified' | 'verified';
 
 export interface User {
   id: string;
@@ -79,4 +81,94 @@ export interface AuditLogResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface GradingScale {
+  id: string;
+  name: string;
+  scaleType: GradingScaleType;
+  maxScore: number | null;
+  letterGrades: string[];
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentScaleAssignment {
+  studentId: string;
+  studentUsername: string;
+  studentDisplayName: string;
+  gradingScaleId: string | null;
+  gradingScaleName: string | null;
+  scaleType: GradingScaleType | null;
+  maxScore: number | null;
+  letterGrades: string[];
+  assignedAt: string | null;
+}
+
+export interface ResultDocument {
+  id: string;
+  resultId: string;
+  studentId: string;
+  uploadedBy: string | null;
+  uploadedByUsername: string | null;
+  originalFilename: string;
+  storedFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  sha256Hash: string;
+  versionNumber: number;
+  isActive: boolean;
+  replacedAt: string | null;
+  deletedAt: string | null;
+  uploadedAt: string;
+}
+
+export interface ResultGrade {
+  id: string;
+  resultId: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  mark: number | null;
+  grade: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcademicResultSummary {
+  id: string;
+  studentId: string;
+  studentUsername: string;
+  studentDisplayName: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  status: ResultStatus;
+  verifiedAt: string | null;
+  verifiedByUsername: string | null;
+  deletedAt: string | null;
+  gradingScaleId: string | null;
+  gradingScaleName: string | null;
+  gradingScaleType: GradingScaleType | null;
+  gradingScaleMaxScore: number | null;
+  gradingScaleLetterGrades: string[];
+  gradeCount: number;
+  currentDocument: {
+    id: string;
+    originalFilename: string;
+    fileSizeBytes: number;
+    sha256Hash: string;
+    versionNumber: number;
+    uploadedAt: string;
+    uploadedByUsername: string | null;
+  } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcademicResultDetail extends AcademicResultSummary {
+  grades: ResultGrade[];
+  documents: ResultDocument[];
 }

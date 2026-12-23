@@ -9,10 +9,13 @@ import { createAdminRouter } from './routes/admin.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createDashboardRouter } from './routes/dashboard.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
+import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
+import type { StorageHandle } from './modules/results/storage.js';
 
 export interface CreateAppOptions {
   pool: pg.Pool;
+  storage: StorageHandle;
   staticDir: string;
   sessionCookieName: string;
   sessionTtlHours: number;
@@ -30,7 +33,7 @@ export function createApp(options: CreateAppOptions): express.Express {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     );
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
@@ -63,6 +66,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
+  app.use('/api/results', createResultsRouter(options.pool, options.storage, requireAuth));
   app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
 
   app.use('/api', (_req, res) => {
