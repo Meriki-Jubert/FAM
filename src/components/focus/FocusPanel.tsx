@@ -30,6 +30,26 @@ interface FocusPanelProps {
 
 const MAX_SESSION_SECONDS = 3 * 60 * 60;
 
+type GoalTimeUnit = 'hours' | 'minutes';
+
+function defaultUnitForMinutes(minutes: number): GoalTimeUnit {
+  return minutes >= 60 ? 'hours' : 'minutes';
+}
+
+function formatGoalValueForUnit(minutes: number, unit: GoalTimeUnit): string {
+  if (!Number.isFinite(minutes) || minutes < 0) return '';
+  if (unit === 'hours') {
+    return String(Number((minutes / 60).toFixed(2)));
+  }
+  return String(Math.round(minutes));
+}
+
+function parseGoalInputToMinutes(value: string, unit: GoalTimeUnit): number {
+  const num = Number.parseFloat(value);
+  if (!Number.isFinite(num)) return Number.NaN;
+  return unit === 'hours' ? Math.round(num * 60) : Math.round(num);
+}
+
 export function FocusPanel({ currentUser }: FocusPanelProps) {
   const isStudent = currentUser.role === 'student';
 
@@ -55,8 +75,10 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
 
   // Goals editor (student only)
   const [editingGoals, setEditingGoals] = useState(false);
-  const [dailyGoalInput, setDailyGoalInput] = useState('120');
-  const [weeklyGoalInput, setWeeklyGoalInput] = useState('600');
+  const [dailyGoalInput, setDailyGoalInput] = useState('2');
+  const [dailyGoalUnit, setDailyGoalUnit] = useState<GoalTimeUnit>('hours');
+  const [weeklyGoalInput, setWeeklyGoalInput] = useState('10');
+  const [weeklyGoalUnit, setWeeklyGoalUnit] = useState<GoalTimeUnit>('hours');
   const [savingGoals, setSavingGoals] = useState(false);
 
   // Inline delete confirmation (no window.confirm)
@@ -93,8 +115,14 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
           setClockOffsetMs(offset);
           setTickNowMs(Date.now() + offset);
           if (!editingGoals) {
-            setDailyGoalInput(String(res.data.goals.dailyTargetMinutes));
-            setWeeklyGoalInput(String(res.data.goals.weeklyTargetMinutes));
+            const dMin = res.data.goals.dailyTargetMinutes;
+            const wMin = res.data.goals.weeklyTargetMinutes;
+            const dUnit = defaultUnitForMinutes(dMin);
+            const wUnit = defaultUnitForMinutes(wMin);
+            setDailyGoalUnit(dUnit);
+            setDailyGoalInput(formatGoalValueForUnit(dMin, dUnit));
+            setWeeklyGoalUnit(wUnit);
+            setWeeklyGoalInput(formatGoalValueForUnit(wMin, wUnit));
           }
           if (res.data.courses.length > 0) {
             setSelectedCourseKey((prev) =>
@@ -320,16 +348,43 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     }
   };
 
+  const handleGoalUnitChange = (target: 'daily' | 'weekly', nextUnit: GoalTimeUnit) => {
+    if (target === 'daily') {
+      if (nextUnit === dailyGoalUnit) return;
+      const mins = parseGoalInputToMinutes(dailyGoalInput, dailyGoalUnit);
+      setDailyGoalUnit(nextUnit);
+      if (Number.isFinite(mins)) {
+        setDailyGoalInput(formatGoalValueForUnit(mins, nextUnit));
+      }
+      return;
+    }
+    if (nextUnit === weeklyGoalUnit) return;
+    const mins = parseGoalInputToMinutes(weeklyGoalInput, weeklyGoalUnit);
+    setWeeklyGoalUnit(nextUnit);
+    if (Number.isFinite(mins)) {
+      setWeeklyGoalInput(formatGoalValueForUnit(mins, nextUnit));
+    }
+  };
+
+  const resetGoalInputsFromData = (dailyMin: number, weeklyMin: number) => {
+    const dUnit = defaultUnitForMinutes(dailyMin);
+    const wUnit = defaultUnitForMinutes(weeklyMin);
+    setDailyGoalUnit(dUnit);
+    setDailyGoalInput(formatGoalValueForUnit(dailyMin, dUnit));
+    setWeeklyGoalUnit(wUnit);
+    setWeeklyGoalInput(formatGoalValueForUnit(weeklyMin, wUnit));
+  };
+
   const handleSaveGoals = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const daily = Number.parseInt(dailyGoalInput, 10);
-    const weekly = Number.parseInt(weeklyGoalInput, 10);
+    const daily = parseGoalInputToMinutes(dailyGoalInput, dailyGoalUnit);
+    const weekly = parseGoalInputToMinutes(weeklyGoalInput, weeklyGoalUnit);
     if (!Number.isFinite(daily) || daily < 10 || daily > 720) {
-      setError('Daily target must be between 10 and 720 minutes.');
+      setError('Daily target must be between 10 min and 12h.');
       return;
     }
     if (!Number.isFinite(weekly) || weekly < 30 || weekly > 5040) {
-      setError('Weekly target must be between 30 and 5040 minutes.');
+      setError('Weekly target must be between 30 min and 84h.');
       return;
     }
     setSavingGoals(true);
@@ -341,7 +396,9 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
         body: JSON.stringify({ dailyTargetMinutes: daily, weeklyTargetMinutes: weekly }),
       });
       setEditingGoals(false);
-      setFeedback('Updated daily and weekly study targets.');
+      setFeedback(
+        `Updated study targets (${formatDurationShort(daily * 60)} daily, ${formatDurationShort(weekly * 60)} weekly).`,
+      );
       await loadFocus(undefined, true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not update study targets.');
@@ -349,6 +406,9 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
       setSavingGoals(false);
     }
   };
+
+  const dailyPreviewMin = parseGoalInputToMinutes(dailyGoalInput, dailyGoalUnit);
+  const weeklyPreviewMin = parseGoalInputToMinutes(weeklyGoalInput, weeklyGoalUnit);
 
   const handleDeleteSession = async (sessionId: string) => {
     setDeletingId(sessionId);
@@ -846,38 +906,80 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
                       htmlFor="fg-daily"
                       className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                     >
-                      Daily target (minutes)
+                      Daily target
                     </label>
-                    <input
-                      id="fg-daily"
-                      type="number"
-                      min="10"
-                      max="720"
-                      required
-                      value={dailyGoalInput}
-                      onChange={(e) => setDailyGoalInput(e.target.value)}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
+                    <div className="mt-1 flex items-center gap-2">
+                      <input
+                        id="fg-daily"
+                        type="number"
+                        min={dailyGoalUnit === 'hours' ? 0.16 : 10}
+                        max={dailyGoalUnit === 'hours' ? 12 : 720}
+                        step={dailyGoalUnit === 'hours' ? 'any' : 1}
+                        required
+                        value={dailyGoalInput}
+                        onChange={(e) => setDailyGoalInput(e.target.value)}
+                        className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                      <select
+                        aria-label="Daily target unit"
+                        value={dailyGoalUnit}
+                        onChange={(e) =>
+                          handleGoalUnitChange('daily', e.target.value as GoalTimeUnit)
+                        }
+                        className="min-h-[44px] shrink-0 rounded-xl border border-slate-300 bg-white px-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="hours">Hours</option>
+                        <option value="minutes">Minutes</option>
+                      </select>
+                    </div>
+                    {Number.isFinite(dailyPreviewMin) && dailyPreviewMin > 0 && (
+                      <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        {dailyGoalUnit === 'hours'
+                          ? `= ${formatDurationShort(dailyPreviewMin * 60)} (${dailyPreviewMin} min)`
+                          : `= ${formatDurationShort(dailyPreviewMin * 60)}`}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label
                       htmlFor="fg-weekly"
                       className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                     >
-                      Weekly target (minutes)
+                      Weekly target
                     </label>
-                    <input
-                      id="fg-weekly"
-                      type="number"
-                      min="30"
-                      max="5040"
-                      required
-                      value={weeklyGoalInput}
-                      onChange={(e) => setWeeklyGoalInput(e.target.value)}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
+                    <div className="mt-1 flex items-center gap-2">
+                      <input
+                        id="fg-weekly"
+                        type="number"
+                        min={weeklyGoalUnit === 'hours' ? 0.5 : 30}
+                        max={weeklyGoalUnit === 'hours' ? 84 : 5040}
+                        step={weeklyGoalUnit === 'hours' ? 'any' : 1}
+                        required
+                        value={weeklyGoalInput}
+                        onChange={(e) => setWeeklyGoalInput(e.target.value)}
+                        className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      />
+                      <select
+                        aria-label="Weekly target unit"
+                        value={weeklyGoalUnit}
+                        onChange={(e) =>
+                          handleGoalUnitChange('weekly', e.target.value as GoalTimeUnit)
+                        }
+                        className="min-h-[44px] shrink-0 rounded-xl border border-slate-300 bg-white px-2.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      >
+                        <option value="hours">Hours</option>
+                        <option value="minutes">Minutes</option>
+                      </select>
+                    </div>
+                    {Number.isFinite(weeklyPreviewMin) && weeklyPreviewMin > 0 && (
+                      <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        {weeklyGoalUnit === 'hours'
+                          ? `= ${formatDurationShort(weeklyPreviewMin * 60)} (${weeklyPreviewMin} min)`
+                          : `= ${formatDurationShort(weeklyPreviewMin * 60)}`}
+                      </p>
+                    )}
                   </div>
-                  <div className="flex items-end gap-2">
+                  <div className="flex items-start gap-2 sm:pt-[22px]">
                     <button
                       type="submit"
                       disabled={savingGoals}
@@ -890,8 +992,10 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
                       type="button"
                       onClick={() => {
                         setEditingGoals(false);
-                        setDailyGoalInput(String(data.goals.dailyTargetMinutes));
-                        setWeeklyGoalInput(String(data.goals.weeklyTargetMinutes));
+                        resetGoalInputsFromData(
+                          data.goals.dailyTargetMinutes,
+                          data.goals.weeklyTargetMinutes,
+                        );
                       }}
                       className="min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-300"
                     >
