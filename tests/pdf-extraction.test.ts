@@ -180,6 +180,165 @@ describe('Phase 2.5 PDF auto-reading (local pdfjs-dist, multi-layout fake PDFs)'
     assert.equal(chm.finalMark, 66);
   });
 
+  it('extracts Layout 3 (stacked headers, titles wrapped above/below row, footer warning after totals)', async () => {
+    const pdf = buildFakePdf([
+      [
+        { text: 'FACULTY OF SCIENCE - FAKE TRANSCRIPT', x: 140, y: 745, size: 13 },
+        { text: 'Academic Year: 2025/2026', x: 50, y: 715 },
+        { text: 'First Semester', x: 320, y: 715 },
+
+        // Stacked 2-line headers ("Course" over "Code", "Course" over "Title", "Credit" over "Value")
+        { text: 'Course', x: 42, y: 685 },
+        { text: 'Course', x: 120, y: 685 },
+        { text: 'Credit', x: 295, y: 685 },
+        { text: 'CA', x: 350, y: 685 },
+        { text: 'Exam', x: 405, y: 685 },
+        { text: 'Final', x: 460, y: 685 },
+        { text: 'Grade', x: 515, y: 685 },
+
+        { text: 'Code', x: 46, y: 673 },
+        { text: 'Title', x: 124, y: 673 },
+        { text: 'Value', x: 297, y: 673 },
+
+        // Row 1: title wrapped BOTH above and below the main course row
+        { text: 'Introduction to', x: 120, y: 646 },
+        { text: 'CSC211', x: 42, y: 635 },
+        { text: 'Algorithms', x: 120, y: 635 },
+        { text: '4', x: 305, y: 635 },
+        { text: '26', x: 352, y: 635 },
+        { text: '54', x: 408, y: 635 },
+        { text: '80', x: 462, y: 635 },
+        { text: 'A', x: 522, y: 635 },
+        { text: 'and Complexity', x: 120, y: 624 },
+
+        // Row 2: title wrapped below the main course row
+        { text: 'MTH204', x: 42, y: 590 },
+        { text: 'Discrete', x: 120, y: 590 },
+        { text: '3', x: 305, y: 590 },
+        { text: '20', x: 352, y: 590 },
+        { text: '40', x: 408, y: 590 },
+        { text: '60', x: 462, y: 590 },
+        { text: 'B', x: 522, y: 590 },
+        { text: 'Mathematics', x: 120, y: 579 },
+
+        // Summary line ends the table
+        { text: 'Attempted Credits: 7', x: 50, y: 540 },
+        { text: 'Credits Earned: 7', x: 220, y: 540 },
+        { text: 'GPA: 3.57', x: 410, y: 540 },
+
+        // Footer warning after totals must NOT be parsed as a course or title continuation
+        { text: 'WARNING: Any alteration invalidates this result slip.', x: 50, y: 515 },
+        { text: 'Keep this unofficial copy safe for your records.', x: 50, y: 503 },
+      ],
+    ]);
+
+    const result = await extractResultFromPdfBuffer(pdf, { gradePoints: UB_4_POINTS });
+
+    assert.equal(result.status, 'extracted');
+    assert.equal(result.attemptedCredits, 7);
+    assert.equal(result.creditsEarned, 7);
+    assert.equal(result.printedGpa, 3.57);
+    assert.equal(result.rows.length, 2);
+
+    const csc = result.rows.find((r) => r.courseCode === 'CSC211');
+    assert.ok(csc, 'Expected CSC211 row');
+    assert.equal(csc.courseName, 'Introduction to Algorithms and Complexity');
+    assert.equal(csc.creditValue, 4);
+    assert.equal(csc.caMark, 26);
+    assert.equal(csc.examMark, 54);
+    assert.equal(csc.finalMark, 80);
+    assert.equal(csc.grade, 'A');
+
+    const mth = result.rows.find((r) => r.courseCode === 'MTH204');
+    assert.ok(mth, 'Expected MTH204 row');
+    assert.equal(mth.courseName, 'Discrete Mathematics');
+    assert.equal(mth.creditValue, 3);
+    assert.equal(mth.finalMark, 60);
+    assert.equal(mth.grade, 'B');
+  });
+
+  it('extracts Layout 4 (ignored Status and GP columns, totals printed under labels, GPA like "3.45 / 4.00")', async () => {
+    const pdf = buildFakePdf([
+      [
+        { text: 'FAKE INSTITUTE OF TECHNOLOGY', x: 150, y: 745, size: 13 },
+        { text: 'Academic Year: 2025/2026', x: 50, y: 715 },
+        { text: 'Semester 2', x: 320, y: 715 },
+
+        // Header row including S/N, Status, and GP columns that should be ignored
+        { text: 'S/N', x: 30, y: 675 },
+        { text: 'Code', x: 65, y: 675 },
+        { text: 'Title', x: 125, y: 675 },
+        { text: 'CV', x: 275, y: 675 },
+        { text: 'Status', x: 315, y: 675 },
+        { text: 'CA', x: 365, y: 675 },
+        { text: 'Exam', x: 410, y: 675 },
+        { text: 'Total', x: 455, y: 675 },
+        { text: 'Grade', x: 500, y: 675 },
+        { text: 'GP', x: 545, y: 675 },
+
+        // Row 1 (serial 1, status C, GP 14 ignored)
+        { text: '1', x: 33, y: 645 },
+        { text: 'SEN301', x: 62, y: 645 },
+        { text: 'Software Engineering', x: 125, y: 645 },
+        { text: '4', x: 278, y: 645 },
+        { text: 'C', x: 324, y: 645 },
+        { text: '25', x: 368, y: 645 },
+        { text: '50', x: 414, y: 645 },
+        { text: '75', x: 459, y: 645 },
+        { text: 'B+', x: 506, y: 645 },
+        { text: '14', x: 546, y: 645 },
+
+        // Row 2 (serial 2, status C, GP 6 ignored)
+        { text: '2', x: 33, y: 618 },
+        { text: 'NET302', x: 62, y: 618 },
+        { text: 'Computer Networks', x: 125, y: 618 },
+        { text: '2', x: 278, y: 618 },
+        { text: 'C', x: 324, y: 618 },
+        { text: '22', x: 368, y: 618 },
+        { text: '48', x: 414, y: 618 },
+        { text: '70', x: 459, y: 618 },
+        { text: 'B', x: 506, y: 618 },
+        { text: '6', x: 548, y: 618 },
+
+        // Totals printed underneath their labels, GPA formatted as "3.45 / 4.00"
+        { text: 'Credits Attempted', x: 60, y: 555 },
+        { text: 'GPA', x: 255, y: 555 },
+        { text: 'Credit Earn', x: 410, y: 555 },
+
+        { text: '6', x: 96, y: 539 },
+        { text: '3.45 / 4.00', x: 245, y: 539 },
+        { text: '6', x: 433, y: 539 },
+      ],
+    ]);
+
+    const result = await extractResultFromPdfBuffer(pdf, { gradePoints: UB_4_POINTS });
+
+    assert.equal(result.status, 'extracted');
+    assert.equal(result.attemptedCredits, 6);
+    assert.equal(result.creditsEarned, 6);
+    assert.equal(result.printedGpa, 3.45);
+    assert.equal(result.printedGpaText, '3.45');
+    assert.equal(result.rows.length, 2);
+
+    const sen = result.rows.find((r) => r.courseCode === 'SEN301');
+    assert.ok(sen, 'Expected SEN301 row');
+    assert.equal(sen.courseName, 'Software Engineering');
+    assert.equal(sen.creditValue, 4);
+    assert.equal(sen.caMark, 25);
+    assert.equal(sen.examMark, 50);
+    assert.equal(sen.finalMark, 75);
+    assert.equal(sen.grade, 'B+');
+
+    const net = result.rows.find((r) => r.courseCode === 'NET302');
+    assert.ok(net, 'Expected NET302 row');
+    assert.equal(net.courseName, 'Computer Networks');
+    assert.equal(net.creditValue, 2);
+    assert.equal(net.caMark, 22);
+    assert.equal(net.examMark, 48);
+    assert.equal(net.finalMark, 70);
+    assert.equal(net.grade, 'B');
+  });
+
   it('detects scanned/image-only PDFs and tells user to enter manually', async () => {
     const scannedPdf = buildScannedEmptyFakePdf();
     const result = await extractResultFromPdfBuffer(scannedPdf, { gradePoints: UB_4_POINTS });
