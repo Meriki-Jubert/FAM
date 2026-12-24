@@ -5,11 +5,13 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import zlib from 'node:zlib';
 import pg from 'pg';
 import { createApp } from '../server/app.js';
 import { runMigrations } from '../server/db/migrate.js';
 import { ensureInitialAdmin } from '../server/db/seed.js';
 import { createStorageHandle, type StorageHandle } from '../server/modules/results/storage.js';
+import { crc32 } from '../server/modules/tools/toolArchive.js';
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL || '';
 
@@ -100,7 +102,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -950,6 +952,186 @@ if (!testDatabaseUrl) {
         200,
       );
       assert.equal((await api('/api/notifications/read-all', { method: 'POST', cookie: studentCookie })).status, 200);
+
+      // Phase 7 small fix: parent must not see Auto-Read PDF Extraction capabilities or summary
+      const parentCaps = await api('/api/results/extraction-capabilities', { cookie: parentCookie });
+      assert.equal(parentCaps.status, 403);
+      const parentResultsList = await api('/api/results', { cookie: parentCookie });
+      assert.equal(parentResultsList.status, 200);
+      const pListItems = parentResultsList.json.results as Array<{
+        id: string;
+        extractionStatus: string;
+        extractionSource: string | null;
+        extractionSummary: unknown;
+      }>;
+      const p6InParentList = pListItems.find((r) => r.id === p6ResultId);
+      assert.ok(p6InParentList);
+      assert.equal(p6InParentList.extractionStatus, 'none');
+      assert.equal(p6InParentList.extractionSource, null);
+      assert.equal(p6InParentList.extractionSummary, null);
+
+      const parentDetail = await api(`/api/results/${p6ResultId}`, { cookie: parentCookie });
+      assert.equal(parentDetail.status, 200);
+      const p6Detail = parentDetail.json.result as {
+        extractionStatus: string;
+        extractionSource: string | null;
+        extractionSummary: unknown;
+      };
+      assert.equal(p6Detail.extractionStatus, 'none');
+      assert.equal(p6Detail.extractionSource, null);
+      assert.equal(p6Detail.extractionSummary, null);
+
+      // Phase 7 Tool Centre: private upload -> approve -> save work -> v2 update -> rollback keeps data -> signed URL sandbox
+      const buildZip = (files: Array<{ name: string; content: string }>) => {
+        const local: Buffer[] = [];
+        const central: Buffer[] = [];
+        let off = 0;
+        for (const f of files) {
+          const nameBuf = Buffer.from(f.name, 'utf8');
+          const raw = Buffer.from(f.content, 'utf8');
+          const comp = zlib.deflateRawSync(raw);
+          const c = crc32(raw);
+          const lh = Buffer.alloc(30);
+          lh.writeUInt32LE(0x04034b50, 0);
+          lh.writeUInt16LE(20, 4);
+          lh.writeUInt16LE(8, 8);
+          lh.writeUInt32LE(c, 14);
+          lh.writeUInt32LE(comp.length, 18);
+          lh.writeUInt32LE(raw.length, 22);
+          lh.writeUInt16LE(nameBuf.length, 26);
+          local.push(lh, nameBuf, comp);
+          const ch = Buffer.alloc(46);
+          ch.writeUInt32LE(0x02014b50, 0);
+          ch.writeUInt16LE((3 << 8) | 20, 4);
+          ch.writeUInt16LE(20, 6);
+          ch.writeUInt16LE(8, 10);
+          ch.writeUInt32LE(c, 16);
+          ch.writeUInt32LE(comp.length, 20);
+          ch.writeUInt32LE(raw.length, 24);
+          ch.writeUInt16LE(nameBuf.length, 28);
+          ch.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+          ch.writeUInt32LE(off, 42);
+          central.push(ch, nameBuf);
+          off += lh.length + nameBuf.length + comp.length;
+        }
+        const cd = Buffer.concat(central);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(files.length, 8);
+        eocd.writeUInt16LE(files.length, 10);
+        eocd.writeUInt32LE(cd.length, 12);
+        eocd.writeUInt32LE(off, 16);
+        return Buffer.concat([...local, cd, eocd]);
+      };
+
+      const v1Zip = buildZip([
+        { name: 'manifest.json', content: JSON.stringify({ name: 'Flashcards', category: 'study' }) },
+        { name: 'index.html', content: '<!doctype html><html><head></head><body><h1>V1</h1><script src="./app.js"></script></body></html>' },
+        { name: 'app.js', content: 'window.__v = 1;' },
+      ]);
+
+      const toolForm = new FormData();
+      toolForm.append('file', new Blob([v1Zip], { type: 'application/zip' }), 'flashcards.zip');
+      toolForm.append('description', 'Simple study cards');
+      const uploadToolRes = await api('/api/tools', {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: toolForm,
+      });
+      assert.equal(uploadToolRes.status, 201);
+      const createdTool = uploadToolRes.json.tool as {
+        id: string;
+        approvalStatus: string;
+        versions: Array<{ id: string }>;
+      };
+      assert.equal(createdTool.approvalStatus, 'pending');
+      const toolId = createdTool.id;
+      const v1Id = createdTool.versions[0].id;
+
+      // Unapproved upload stays private from other student & parent
+      assert.equal((await api(`/api/tools/${toolId}`, { cookie: otherCookie })).status, 403);
+      assert.equal((await api(`/api/tools/${toolId}`, { cookie: parentCookie })).status, 403);
+      assert.equal((await api(`/api/tools/${toolId}/launch`, { method: 'POST', cookie: otherCookie })).status, 403);
+      // Only admin can approve
+      assert.equal((await api(`/api/tools/${toolId}/approve`, { method: 'POST', cookie: parentCookie, body: {} })).status, 403);
+      assert.equal((await api(`/api/tools/${toolId}/approve`, { method: 'POST', cookie: studentCookie, body: {} })).status, 403);
+
+      // Admin approves v1
+      const approveRes = await api(`/api/tools/${toolId}/approve`, {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { versionId: v1Id },
+      });
+      assert.equal(approveRes.status, 200);
+      assert.equal((approveRes.json.tool as { approvalStatus: string }).approvalStatus, 'approved');
+
+      // Student saves private work; parent/admin cannot PUT student storage
+      assert.equal(
+        (await api(`/api/tools/${toolId}/storage`, { method: 'PUT', cookie: parentCookie, body: { data: { a: '1' } } })).status,
+        403,
+      );
+      assert.equal(
+        (await api(`/api/tools/${toolId}/storage`, { method: 'PUT', cookie: adminCookie, body: { data: { a: '1' } } })).status,
+        403,
+      );
+      const saveRes = await api(`/api/tools/${toolId}/storage`, {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: { data: { deck: 'biology', score: '95' } },
+      });
+      assert.equal(saveRes.status, 200);
+
+      // Creator uploads v2 (stays pending while v1 remains active)
+      const v2Form = new FormData();
+      v2Form.append('file', new Blob(['<!doctype html><html><head></head><body><h1>V2</h1></body></html>'], { type: 'text/html' }), 'v2.html');
+      const v2Res = await api(`/api/tools/${toolId}/versions`, {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: v2Form,
+      });
+      assert.equal(v2Res.status, 201);
+      const v2Id = v2Res.json.versionId as string;
+
+      // Other student cannot launch pending v2
+      assert.equal(
+        (await api(`/api/tools/${toolId}/launch`, { method: 'POST', cookie: otherCookie, body: { versionId: v2Id } })).status,
+        403,
+      );
+
+      // Admin approves v2, then rolls back to v1 -> saved work preserved across both
+      assert.equal(
+        (await api(`/api/tools/${toolId}/approve`, { method: 'POST', cookie: adminCookie, body: { versionId: v2Id } })).status,
+        200,
+      );
+      assert.equal(
+        (await api(`/api/tools/${toolId}/rollback`, { method: 'POST', cookie: adminCookie, body: { versionId: v1Id } })).status,
+        200,
+      );
+      const storedAfterRollback = await api(`/api/tools/${toolId}/storage`, { cookie: studentCookie });
+      assert.equal(storedAfterRollback.status, 200);
+      assert.deepEqual(storedAfterRollback.json.data, { deck: 'biology', score: '95' });
+
+      // Signed URL serves entry HTML (with injected shim + strict CSP) and relative ./app.js WITHOUT cookies
+      const launchRes = await api(`/api/tools/${toolId}/launch`, { method: 'POST', cookie: studentCookie, body: {} });
+      assert.equal(launchRes.status, 200);
+      const launchUrl = launchRes.json.launchUrl as string;
+      const sandboxRes = await fetch(`${baseUrl}${launchUrl}`); // NO cookies
+      assert.equal(sandboxRes.status, 200);
+      const sandboxHtml = await sandboxRes.text();
+      assert.ok(sandboxHtml.includes('fams-tool-storage'));
+      assert.ok(sandboxHtml.includes('biology'));
+      const csp = sandboxRes.headers.get('content-security-policy') ?? '';
+      assert.match(csp, /sandbox allow-scripts allow-downloads/);
+      assert.doesNotMatch(csp, /allow-same-origin/);
+      assert.match(csp, /connect-src 'none'/);
+
+      const assetRes = await fetch(`${baseUrl}${launchUrl}app.js`); // NO cookies
+      assert.equal(assetRes.status, 200);
+      assert.equal(await assetRes.text(), 'window.__v = 1;');
+
+      // Tampered signed URL rejected without cookies
+      const badSandbox = await fetch(`${baseUrl}/sandbox/t/tampered.token/`);
+      assert.equal(badSandbox.status, 401);
     });
 
     it('rate limits repeated failed login attempts', async () => {

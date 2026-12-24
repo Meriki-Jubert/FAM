@@ -711,3 +711,72 @@ export interface NotificationDTO {
   readAt: string | null;
   createdAt: string;
 }
+
+export type ToolCategory = 'study' | 'math' | 'science' | 'language' | 'planning' | 'other';
+export type ToolApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ToolManifest {
+  name?: string;
+  description?: string;
+  category?: ToolCategory;
+  version?: string;
+  entry?: string;
+}
+
+export interface ToolVersionDTO {
+  id: string;
+  toolId: string;
+  versionNumber: number;
+  packageType: 'html' | 'zip';
+  entryFile: string;
+  originalFilename: string;
+  fileCount: number;
+  totalBytes: number;
+  sha256Hash: string;
+  manifest: ToolManifest | null;
+  uploadedBy: string | null;
+  uploadedByName: string | null;
+  approvalStatus: ToolApprovalStatus;
+  approvedAt: string | null;
+  approvedByName: string | null;
+  rejectionReason: string | null;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ToolSummaryDTO {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: ToolCategory;
+  createdBy: string | null;
+  createdByName: string | null;
+  approvalStatus: ToolApprovalStatus;
+  approvedAt: string | null;
+  rejectionReason: string | null;
+  activeVersionId: string | null;
+  activeVersionNumber: number | null;
+  latestVersionId: string | null;
+  latestVersionNumber: number | null;
+  pendingVersionCount: number;
+  versionCount: number;
+  hasSavedData: boolean;
+  savedByteSize: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ToolDetailDTO extends ToolSummaryDTO {
+  versions: ToolVersionDTO[];
+}
+
+export interface ToolLaunchResponse {
+  launchUrl: string;
+  bridgeId: string;
+  expiresAt: string;
+  versionId: string;
+  versionNumber: number;
+  canPersist: boolean;
+}
+

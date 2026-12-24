@@ -1,6 +1,6 @@
-# Family Academic Management System (FAMS) — Phase 1–6
+# Family Academic Management System (FAMS) — Phase 1–7
 
-Self-hosted, LAN-only academic management system built as a three-container modular monolith (`app` + `database` + `backup`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, a server-authoritative Focus Timer with anti-cheat check-ins and live parent status, the Family League (XP, streaks with weekly auto-freeze, badges, 5 students-only boards, Weekly Champion history, shared family goal), parent dashboard child cards, result comments & replies, deduplicated in-app notifications, automated daily backups, and an audit log.
+Self-hosted, LAN-only academic management system built as a three-container modular monolith (`app` + `database` + `backup`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, a server-authoritative Focus Timer with anti-cheat check-ins and live parent status, the Family League (XP, streaks with weekly auto-freeze, badges, 5 students-only boards, Weekly Champion history, shared family goal), parent dashboard child cards, result comments & replies, deduplicated in-app notifications, automated daily backups, a sandboxed Tool Centre with approval workflow, versioning/rollback, and per-student saved work, and an audit log.
 
 No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF.
 
@@ -11,7 +11,7 @@ No cloud services, Firebase, external CDNs, or reverse proxies are required. Opt
 - **Containers**: `app` (Node.js 22 + Express + built React Vite PWA), `database` (PostgreSQL 16 Alpine), and `backup` (PostgreSQL 16 Alpine running as UID `1000:1000`).
 - **Network**: Only `${APP_PORT}` (default `8443`) is published on the host LAN. PostgreSQL stays strictly inside the internal Docker network.
 - **HTTPS**: Express reads `cert.pem` and `key.pem` from `${CERTS_DIR}` mounted read-only at `/app/certs`. If either file is missing or invalid, the server stops immediately with a clear error and never falls back to HTTP.
-- **Persistent storage**: Named Docker volumes `fams_pgdata` (PostgreSQL) and `fams_storage` (versioned result PDFs, random UUID filenames, verified writable by UID 1000 `node:node` on server boot). No bind mounts point to files inside this repository.
+- **Persistent storage**: Named Docker volumes `fams_pgdata` (PostgreSQL) and `fams_storage` (versioned result PDFs + extracted Tool Centre packages under `tools/`, random UUID directories, verified writable by UID 1000 `node:node` on server boot). No bind mounts point to files inside this repository.
 - **Portainer CE compatible**: `docker-compose.yml` has no `env_file:` directive and passes every setting through `environment:` variables.
 
 ---
@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts, Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), Phase 4 Focus Timer & credit×factor suggestions, Phase 5 Family League (180 XP/day cap, streaks with 1/week auto-freeze, Night Owl 8pm–2am and Early Bird 4am–8am with 20+ focus min and pause exclusion, minimum-sleep rule, badges, tie-aware `1,1,3` ranking, and Weekly Champion maths), and Phase 6 notification rules (new/verified result, comment, `>=10%` GPA shift, weekly target hit/missed, deduplication keys) plus backup status parsing:
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts, Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), Phase 4 Focus Timer & credit×factor suggestions, Phase 5 Family League (180 XP/day cap, streaks with 1/week auto-freeze, Night Owl 8pm–2am and Early Bird 4am–8am with 20+ focus min and pause exclusion, minimum-sleep rule, badges, tie-aware `1,1,3` ranking, and Weekly Champion maths), Phase 6 notification rules (new/verified result, comment, `>=10%` GPA shift, weekly target hit/missed, deduplication keys) plus backup status parsing, and Phase 7 Tool Centre (safe unzip blocking path traversal/symlinks/encrypted/zip bombs, HMAC signed URLs, sandbox CSP without `allow-same-origin`, `localStorage` shim escaping, and per-student storage quotas):
 ```bash
 npm test
 ```
@@ -190,7 +190,7 @@ Verified behaviors:
   sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp
   ```
 - **Automated Daily Backups (`backup` service)**:
-  The `backup` service runs `postgres:16-alpine` as UID `1000:1000` with `fams_storage` mounted read-only (`/storage:ro`). It runs once on container start and then every 24 hours, creating `fams_backup_<UTC_TIMESTAMP>.tar.gz` (containing `database.sql` + all result PDFs) in `${BACKUP_DIR:-/opt/fams/backups}` and keeping the **last 14 archives**. Failures are logged to stderr while preserving the previous `lastSuccessAt` timestamp in `last_backup.json`, which the Admin Overview displays.
+  The `backup` service runs `postgres:16-alpine` as UID `1000:1000` with `fams_storage` mounted read-only (`/storage:ro`). It runs once on container start and then every 24 hours, creating `fams_backup_<UTC_TIMESTAMP>.tar.gz` (containing `database.sql`, all result PDFs, and all Tool Centre packages under `tools/`) in `${BACKUP_DIR:-/opt/fams/backups}` and keeping the **last 14 archives**. Failures are logged to stderr while preserving the previous `lastSuccessAt` timestamp in `last_backup.json`, which the Admin Overview displays.
 
   Before the first deploy on Linux Mint, create the backup directory owned by UID `1000:1000`:
   ```bash
@@ -240,17 +240,17 @@ Verified behaviors:
 
 ---
 
-## Included Roles & Capabilities (Phase 1–6)
+## Included Roles & Capabilities (Phase 1–7)
 
-- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, create and assign grading scales per student, monitor **Last Successful Backup** status on Overview, review all submitted results, GPA summaries, live focus status, read-only comment threads, and filter/search the full audit log (including deleted focus sessions and result comments).
-- **Parent**: Rich Overview dashboard with one card per linked child (latest verified GPA + trend, weekly hours vs target progress bar, streak + freeze status, weak courses, and who is studying now), filter results by student/year/semester/status, inspect and download PDFs (including archived/replaced versions and optionally soft-deleted records), leave comments and replies on results (audit logged), receive deduplicated in-app notifications with unread badge, and review GPA/resits/Focus/League read-only.
-- **Student**: Upload PDF results (max 10 MB, validated by content, duplicate SHA-256 blocked), enter/edit/delete course grades validated against the assigned grading scale, verify grades, replace PDFs (keeping old versions), soft-delete entries (keeping PDFs on disk), reply to parent comments on results, receive in-app notifications (new comments, big GPA shifts, weekly target hit/missed), track GPA/resits, and run the server-timed Focus Timer (one active timer per student, 45-min check-in prompt, 5-min auto-pause rollback, 3-hour auto-stop, daily/weekly goals, and suggested hours per course).
+- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, create and assign grading scales per student, monitor **Last Successful Backup** status on Overview, approve/reject/roll back Tool Centre packages and versions, review all submitted results, GPA summaries, live focus status, read-only comment threads, and filter/search the full audit log (including deleted focus sessions, result comments, and tool actions).
+- **Parent**: Rich Overview dashboard with one card per linked child (latest verified GPA + trend, weekly hours vs target progress bar, streak + freeze status, weak courses, and who is studying now), filter results by student/year/semester/status, inspect and download PDFs (including archived/replaced versions and optionally soft-deleted records; Auto-Read PDF Extraction panel is hidden and blocked server-side), leave comments and replies on results (audit logged), receive deduplicated in-app notifications with unread badge, open approved Tool Centre apps read-only, and review GPA/resits/Focus/League read-only.
+- **Student**: Upload PDF results (max 10 MB, validated by content, duplicate SHA-256 blocked), enter/edit/delete course grades validated against the assigned grading scale, verify grades, replace PDFs (keeping old versions), soft-delete entries (keeping PDFs on disk), reply to parent comments on results, receive in-app notifications (new comments, big GPA shifts, weekly target hit/missed), track GPA/resits, upload and use sandboxed Tool Centre apps (with private per-student saved work preserved across updates/rollbacks), and run the server-timed Focus Timer (one active timer per student, 45-min check-in prompt, 5-min auto-pause rollback, 3-hour auto-stop, daily/weekly goals, and suggested hours per course).
 
 ---
 
-## Upgrading to Phase 2–6
+## Upgrading to Phase 2–7
 
-`001_initial_schema.sql` through `008_focus_session_segments.sql` are untouched. On container start, FAMS automatically applies:
+`001_initial_schema.sql` through `009_parent_comments_and_notifications.sql` are untouched. On container start, FAMS automatically applies:
 - `002_results_and_grading_scales.sql` (result PDFs, grades, verification, grading scales)
 - `003_pdf_extraction_and_ub_scale.sql` (extraction summary columns, `ca_mark`/`exam_mark`, `printed_gpa`/`credits_earned`, `grade_points`, and the seeded **`UB /4.0`** scale: `A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0`)
 - `004_gpa_and_resits.sql` (per-grade `grade_earns_credit` rules with `UB /4.0` defaulting to `F`, `D`, and `D+` not earning credit; `app_settings` for retake policy `'all_attempts'`/`'latest_attempt'` and weak-course threshold; and `resit_statuses` for tracking `pending` / `registered` / `passed`)
@@ -259,6 +259,7 @@ Verified behaviors:
 - `007_family_league.sql` (`league_family_goal` for shared weekly hours + reward, and `league_weekly_champions` for permanent past weekly winners)
 - `008_focus_session_segments.sql` (`focus_session_segments` to record exact non-paused active intervals for Night Owl `8pm–2am` and Early Bird `4am–8am` badges)
 - `009_parent_comments_and_notifications.sql` (`result_comments` for parent comments & student replies, and `notifications` with `UNIQUE (recipient_user_id, dedupe_key)` to guarantee zero duplicates)
+- `010_tool_centre.sql` (`tools`, `tool_versions`, and `tool_student_storage` keyed by `(tool_id, student_id)` so updating or rolling back a tool never deletes saved student work)
 
 All existing users, family links, sessions, results, GPA settings, focus history, league history, and audit logs are preserved.
 

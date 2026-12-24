@@ -156,8 +156,24 @@ export function createResultsRouter(
 
   router.use((req, res, next) => void requireAuth(req, res, next));
 
-  // Reports whether optional Gemini AI fallback is enabled on the server (never exposes key)
-  router.get('/extraction-capabilities', asyncHandler(async (_req, res) => {
+  function redactExtractionForViewer<
+    T extends {
+      extractionStatus: unknown;
+      extractionSource: unknown;
+      extractionSummary: unknown;
+    },
+  >(item: T, role: string): T {
+    if (role !== 'parent') return item;
+    return {
+      ...item,
+      extractionStatus: 'none',
+      extractionSource: null,
+      extractionSummary: null,
+    };
+  }
+
+  // Reports whether optional Gemini AI fallback is enabled on the server (never exposes key; blocked for parents)
+  router.get('/extraction-capabilities', requireRole(pool, 'student', 'admin'), asyncHandler(async (_req, res) => {
     res.status(200).json({ aiFallbackEnabled: isAiFallbackEnabled(aiApiKey) });
   }));
 
@@ -283,7 +299,9 @@ export function createResultsRouter(
       includeDeleted,
     });
 
-    res.status(200).json({ results });
+    res.status(200).json({
+      results: results.map((item) => redactExtractionForViewer(item, viewer.role)),
+    });
   }));
 
   // Upload a new result PDF (student only)
@@ -449,8 +467,8 @@ export function createResultsRouter(
     }
 
     res.status(200).json({
-      result: detail,
-      aiFallbackEnabled: isAiFallbackEnabled(aiApiKey),
+      result: redactExtractionForViewer(detail, viewer.role),
+      aiFallbackEnabled: viewer.role === 'parent' ? false : isAiFallbackEnabled(aiApiKey),
     });
   }));
 

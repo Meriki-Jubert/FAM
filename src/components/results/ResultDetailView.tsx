@@ -848,8 +848,8 @@ export function ResultDetailView({
         )}
       </section>
 
-      {/* Auto-Read PDF Extraction Panel */}
-      {(canMutate || result.extractionSummary) && (
+      {/* Auto-Read PDF Extraction Panel (hidden from parents) */}
+      {currentUser.role !== 'parent' && (canMutate || result.extractionSummary) && (
         <section
           aria-labelledby="extraction-heading"
           className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"

@@ -15,6 +15,8 @@ import { createLeagueRouter } from './routes/league.routes.js';
 import { createNotificationsRouter } from './routes/notifications.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
+import { createToolsRouter } from './routes/tools.routes.js';
+import { createToolSandboxRouter } from './routes/toolSandbox.routes.js';
 import type { StorageHandle } from './modules/results/storage.js';
 
 export interface CreateAppOptions {
@@ -27,24 +29,33 @@ export interface CreateAppOptions {
   loginRateLimitMaxAttempts: number;
   geminiApiKey?: string | null;
   backupDir?: string;
+  toolSigningSecret?: Buffer;
+  toolSignedUrlTtlSeconds?: number;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
   const app = express();
   app.disable('x-powered-by');
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    // Sandboxed tools set their own strict CSP + SAMEORIGIN frame policy and no-referrer
+    if (req.path.startsWith('/sandbox/t/')) {
+      next();
+      return;
+    }
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-src 'self'; object-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     );
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
 
+  // Allow up to 600kb strictly on per-student tool storage saves; keep all other routes at 64kb
+  app.use('/api/tools/:id/storage', express.json({ limit: '600kb' }));
   app.use(express.json({ limit: '64kb' }));
   app.use(cookieParser());
 
@@ -83,7 +94,22 @@ export function createApp(options: CreateAppOptions): express.Express {
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
+  // Cookie-less signed-URL server for hostile sandboxed tools (outside /api, no cookies)
+  app.use(
+    '/sandbox/t',
+    createToolSandboxRouter(options.pool, options.storage, {
+      signingSecret: options.toolSigningSecret,
+    }),
+  );
+
   app.use('/api/notifications', createNotificationsRouter(options.pool, requireAuth));
+  app.use(
+    '/api/tools',
+    createToolsRouter(options.pool, options.storage, requireAuth, {
+      signingSecret: options.toolSigningSecret,
+      signedUrlTtlSeconds: options.toolSignedUrlTtlSeconds,
+    }),
+  );
   app.use('/api/admin', createAdminRouter(options.pool, requireAuth, { backupDir }));
 
   app.use('/api', (_req, res) => {
