@@ -82,6 +82,7 @@ const ACTION_LABELS: Record<string, string> = {
   'focus.session_resumed': 'Focus session resumed',
   'focus.session_stopped': 'Focus session stopped',
   'focus.session_deleted': 'Focus session deleted',
+  'league.family_goal_updated': 'Family goal updated',
 };
 
 export function formatAuditAction(action: string): string {
@@ -130,6 +131,7 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'focus.session_resumed', label: 'Focus session resumed' },
   { value: 'focus.session_stopped', label: 'Focus session stopped' },
   { value: 'focus.session_deleted', label: 'Focus session deleted' },
+  { value: 'league.family_goal_updated', label: 'Family goal updated' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

@@ -57,7 +57,7 @@ export function RoadmapSection({ role }: RoadmapSectionProps) {
           Upcoming Modules
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Deferred beyond Phase 4 Focus Timer
+          Deferred beyond Phase 5 Family League
         </p>
       </div>
 

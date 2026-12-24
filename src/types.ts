@@ -508,3 +508,107 @@ export interface StudentFocusReport {
   recentSessions: FocusSessionDTO[];
   deletedSessionCount: number;
 }
+
+export type LeagueBadgeId = 'night_owl' | 'seven_day_fire' | 'comeback_kid' | 'target_crusher';
+
+export interface LeagueBadgeDTO {
+  id: LeagueBadgeId;
+  label: string;
+  description: string;
+  earned: boolean;
+  earnedDetail: string;
+}
+
+export interface LeagueBoardEntry {
+  studentId: string;
+  displayName: string;
+  username: string;
+  rank: number;
+  tied: boolean;
+  value: number;
+  displayValue: string;
+  gapToNextLabel: string | null;
+  detail: string | null;
+}
+
+export interface ChampionStanding {
+  studentId: string;
+  displayName: string;
+  username: string;
+  rank: number;
+  tied: boolean;
+  weekXp: number;
+  xpPct: number;
+  xpComponent: number;
+  goalPct: number;
+  goalPctCapped: number;
+  goalComponent: number;
+  weekStreakDays: number;
+  streakPct: number;
+  streakComponent: number;
+  totalScore: number;
+  maths: string;
+  gapToNextLabel: string | null;
+}
+
+export interface FamilyGoalDTO {
+  weeklyHoursTarget: number;
+  rewardText: string;
+  currentWeekHours: number;
+  progressPercent: number;
+  remainingHours: number;
+  achieved: boolean;
+  updatedAt: string | null;
+}
+
+export interface PastChampionDTO {
+  weekStart: string;
+  weekEnd: string;
+  weekLabel: string;
+  winnerStudentIds: string[];
+  winnerNames: string[];
+  totalScore: number;
+  isTie: boolean;
+  breakdown: Record<string, unknown>;
+  finalizedAt: string;
+}
+
+export interface StudentLeagueProfileDTO {
+  studentId: string;
+  displayName: string;
+  username: string;
+  totalXp: number;
+  weekXp: number;
+  todayXp: number;
+  weekHours: number;
+  weeklyTargetHours: number;
+  goalPercent: number;
+  currentStreak: number;
+  longestStreak: number;
+  weekStreakDays: number;
+  todayQualified: boolean;
+  todayMinutes: number;
+  freezeAvailableThisWeek: boolean;
+  freezeUsedDateThisWeek: string | null;
+  badges: LeagueBadgeDTO[];
+}
+
+export interface FamilyLeagueDTO {
+  timezone: string;
+  weekLabel: string;
+  weekStart: string;
+  weekEnd: string;
+  serverNow: string;
+  studentCount: number;
+  familyGoal: FamilyGoalDTO;
+  boards: {
+    studyHours: LeagueBoardEntry[];
+    gpa: LeagueBoardEntry[];
+    mostImproved: LeagueBoardEntry[];
+    streaks: LeagueBoardEntry[];
+    goalCrusher: LeagueBoardEntry[];
+  };
+  championStandings: ChampionStanding[];
+  pastChampions: PastChampionDTO[];
+  profiles: StudentLeagueProfileDTO[];
+}

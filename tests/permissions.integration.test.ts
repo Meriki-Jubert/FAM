@@ -100,7 +100,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS league_weekly_champions, league_family_goal, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -793,6 +793,42 @@ if (!testDatabaseUrl) {
         ((afterExclude.json.data as { suggestionSummary: { maxWeeklyHours: number } }).suggestionSummary).maxWeeklyHours,
         18,
       );
+
+      // Phase 5 checks: Family League RBAC, students-only boards, family goal permissions
+      assert.equal((await api('/api/league')).status, 401);
+      const studentLeague = await api('/api/league', { cookie: studentCookie });
+      assert.equal(studentLeague.status, 200);
+      const leagueProfiles = (studentLeague.json.data as { profiles: Array<{ username: string }> }).profiles;
+      assert.ok(leagueProfiles.every((p) => p.username !== 'admin' && p.username !== 'p2parent'));
+
+      const parentLeague = await api('/api/league', { cookie: parentCookie });
+      assert.equal(parentLeague.status, 200);
+
+      // Students cannot edit the shared family goal; parents and admins can
+      assert.equal(
+        (
+          await api('/api/league/family-goal', {
+            method: 'PUT',
+            cookie: studentCookie,
+            body: { weeklyHoursTarget: 40, rewardText: 'Ice cream' },
+          })
+        ).status,
+        403,
+      );
+      const parentGoalRes = await api('/api/league/family-goal', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { weeklyHoursTarget: 30, rewardText: 'Family pizza night' },
+      });
+      assert.equal(parentGoalRes.status, 200);
+      assert.equal((parentGoalRes.json.goal as { weeklyHoursTarget: number }).weeklyHoursTarget, 30);
+
+      const adminGoalRes = await api('/api/league/family-goal', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { weeklyHoursTarget: 35, rewardText: 'Beach trip' },
+      });
+      assert.equal(adminGoalRes.status, 200);
     });
 
     it('rate limits repeated failed login attempts', async () => {

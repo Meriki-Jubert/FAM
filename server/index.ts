@@ -6,6 +6,7 @@ import { createPool, waitForDatabase } from './db/pool.js';
 import { ensureInitialAdmin } from './db/seed.js';
 import { purgeExpiredSessions } from './modules/auth/session.js';
 import { reconcileRunningSessions } from './modules/focus/focus.service.js';
+import { finalizePastWeeklyChampions } from './modules/league/league.service.js';
 import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
 import { loadTlsCredentials } from './tls.js';
 
@@ -50,6 +51,16 @@ async function main(): Promise<void> {
   }, 60 * 1000);
   focusSweepTimer.unref();
 
+  await finalizePastWeeklyChampions(pool).catch((err) => {
+    console.error('Initial league champion sweep error:', err instanceof Error ? err.message : String(err));
+  });
+  const leagueSweepTimer = setInterval(() => {
+    finalizePastWeeklyChampions(pool).catch((err) => {
+      console.error('League champion sweep error:', err instanceof Error ? err.message : String(err));
+    });
+  }, 60 * 60 * 1000);
+  leagueSweepTimer.unref();
+
   const app = createApp({
     pool,
     storage,
@@ -78,6 +89,7 @@ async function main(): Promise<void> {
     console.log(`Received ${signal}, shutting down FAMS gracefully...`);
     clearInterval(cleanupTimer);
     clearInterval(focusSweepTimer);
+    clearInterval(leagueSweepTimer);
     server.close(() => {
       pool
         .end()

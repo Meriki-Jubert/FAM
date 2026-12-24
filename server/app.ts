@@ -11,6 +11,7 @@ import { createDashboardRouter } from './routes/dashboard.routes.js';
 import { createFocusRouter } from './routes/focus.routes.js';
 import { createGpaRouter } from './routes/gpa.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
+import { createLeagueRouter } from './routes/league.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
 import type { StorageHandle } from './modules/results/storage.js';
@@ -77,6 +78,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
+  app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
   app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
 
   app.use('/api', (_req, res) => {

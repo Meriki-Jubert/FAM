@@ -1,8 +1,8 @@
-# Family Academic Management System (FAMS) — Phase 1, 2, 2.5, 3 & 4
+# Family Academic Management System (FAMS) — Phase 1–5
 
-Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, a server-authoritative Focus Timer with anti-cheat check-ins and live parent status, and an audit log.
+Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, a server-authoritative Focus Timer with anti-cheat check-ins and live parent status, the Family League (XP, streaks with weekly auto-freeze, badges, 5 students-only boards, Weekly Champion history, shared family goal), and an audit log.
 
-No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. XP, leaderboards, and later modules are deferred.
+No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF.
 
 ---
 
@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts (wrapped titles, scanned PDF notice, `UB /4.0` GPA recomputation, `CA_EXAM_MISMATCH`, `EXAM_ZERO`, `MISSING_FIELDS`, `GPA_MISMATCH`, and AI fallback disabled check), Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), and Phase 4 Focus Timer (`Africa/Douala` Monday-start weeks, pause/resume segments, 45-min check-in prompt and 5-min timeout rollback, 3-hour auto-stop, reporting, and study-hour suggestions):
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts, Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), Phase 4 Focus Timer & credit×factor suggestions, and Phase 5 Family League (180 XP/day cap, streaks with 1/week auto-freeze, Night Owl 8–11pm vs midnight–5am rule, badges, tie-aware `1,1,3` ranking, and Weekly Champion maths):
 ```bash
 npm test
 ```
@@ -206,15 +206,17 @@ Verified behaviors:
 
 ---
 
-## Upgrading to Phase 2, 2.5, 3 & 4
+## Upgrading to Phase 2–5
 
-`001_initial_schema.sql`, `002_results_and_grading_scales.sql`, `003_pdf_extraction_and_ub_scale.sql`, and `004_gpa_and_resits.sql` are untouched. On container start, FAMS automatically applies:
+`001_initial_schema.sql` through `006_focus_suggestion_settings.sql` are untouched. On container start, FAMS automatically applies:
 - `002_results_and_grading_scales.sql` (result PDFs, grades, verification, grading scales)
 - `003_pdf_extraction_and_ub_scale.sql` (extraction summary columns, `ca_mark`/`exam_mark`, `printed_gpa`/`credits_earned`, `grade_points`, and the seeded **`UB /4.0`** scale: `A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0`)
 - `004_gpa_and_resits.sql` (per-grade `grade_earns_credit` rules with `UB /4.0` defaulting to `F`, `D`, and `D+` not earning credit; `app_settings` for retake policy `'all_attempts'`/`'latest_attempt'` and weak-course threshold; and `resit_statuses` for tracking `pending` / `registered` / `passed`)
 - `005_focus_timer.sql` (server-authoritative `focus_sessions` with partial unique index enforcing one active timer per student, `focus_courses` for current-semester custom courses, and `focus_goals` for daily/weekly targets in `Africa/Douala` with Monday-start weeks)
+- `006_focus_suggestion_settings.sql` (`max_weekly_study_hours` defaulting to `21`, and `focus_excluded_courses` for student course exclusions)
+- `007_family_league.sql` (`league_family_goal` for shared weekly hours + reward, and `league_weekly_champions` for permanent past weekly winners)
 
-All existing users, family links, sessions, results, GPA settings, and audit logs are preserved.
+All existing users, family links, sessions, results, GPA settings, focus history, and audit logs are preserved.
 
 ### Optional AI Fallback (`GEMINI_API_KEY`)
 
