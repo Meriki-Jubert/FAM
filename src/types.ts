@@ -85,8 +85,13 @@ export interface AdminOverviewStats {
 }
 
 export type DashboardData =
-  | { role: 'admin'; user: User; stats: AdminOverviewStats }
-  | { role: 'parent'; user: User; linkedStudents: StudentSummary[] }
+  | { role: 'admin'; user: User; stats: AdminOverviewStats; backupStatus: BackupStatusDTO }
+  | {
+      role: 'parent';
+      user: User;
+      linkedStudents: StudentSummary[];
+      childCards: ParentChildDashboardCard[];
+    }
   | { role: 'student'; user: User; linkedParents: ParentSummary[] };
 
 export interface FamilyLink {
@@ -616,4 +621,93 @@ export interface FamilyLeagueDTO {
   championStandings: ChampionStanding[];
   pastChampions: PastChampionDTO[];
   profiles: StudentLeagueProfileDTO[];
+}
+
+export interface BackupStatusDTO {
+  available: boolean;
+  status: 'ok' | 'failed' | 'none';
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  lastArchiveName: string | null;
+  lastArchiveSizeBytes: number | null;
+  archiveCount: number;
+  retentionLimit: number;
+  lastError: string | null;
+}
+
+export interface ParentChildDashboardCard {
+  studentId: string;
+  username: string;
+  displayName: string;
+  relationship: string | null;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  gpa: {
+    hasVerifiedGpa: boolean;
+    latestGpa: number | null;
+    maxGpa: number | null;
+    scaleName: string | null;
+    gpaPct: number | null;
+    latestSemesterLabel: string | null;
+    previousSemesterLabel: string | null;
+    trend: 'up' | 'down' | 'flat' | 'none';
+    deltaGpa: number | null;
+    deltaPct: number | null;
+    unverifiedResultCount: number;
+  };
+  study: {
+    weekHours: number;
+    weeklyTargetHours: number;
+    goalPercent: number;
+    weekLabel: string;
+  };
+  streak: {
+    currentStreak: number;
+    longestStreak: number;
+    freezeAvailableThisWeek: boolean;
+    todayQualified: boolean;
+  };
+  weakCourses: Array<{
+    courseCode: string;
+    courseName: string;
+    grade: string;
+    reasons: string[];
+  }>;
+  liveStatus: StudentLiveStatus;
+}
+
+export interface ResultCommentDTO {
+  id: string;
+  resultId: string;
+  studentId: string;
+  parentCommentId: string | null;
+  authorUserId: string;
+  authorUsername: string;
+  authorDisplayName: string;
+  authorRole: 'parent' | 'student';
+  body: string;
+  createdAt: string;
+}
+
+export type NotificationEventType =
+  | 'result_new'
+  | 'result_verified'
+  | 'comment_new'
+  | 'gpa_change'
+  | 'weekly_target_hit'
+  | 'weekly_target_missed';
+
+export type NotificationTargetTab = 'results' | 'gpa' | 'focus' | 'league' | 'home';
+
+export interface NotificationDTO {
+  id: string;
+  eventType: NotificationEventType;
+  title: string;
+  message: string;
+  targetTab: NotificationTargetTab | null;
+  relatedStudentId: string | null;
+  relatedResultId: string | null;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
 }

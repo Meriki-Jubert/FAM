@@ -30,6 +30,7 @@ services:
       APP_PORT: ${APP_PORT:-8443}
       CERTS_PATH: /app/certs
       STORAGE_DIR: /app/storage
+      BACKUP_DIR_PATH: /app/backups
       POSTGRES_HOST: database
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-fams}
@@ -49,6 +50,126 @@ services:
     volumes:
       - ${CERTS_DIR:?CERTS_DIR must be an absolute host path containing cert.pem and key.pem}:/app/certs:ro
       - fams_storage:/app/storage
+      - ${BACKUP_DIR:-/opt/fams/backups}:/app/backups:ro
+    networks:
+      - fams_internal
+
+  backup:
+    image: postgres:16-alpine
+    user: "1000:1000"
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: database
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-fams}
+      POSTGRES_USER: ${POSTGRES_USER:-fams_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      RETENTION_COUNT: "14"
+      BACKUP_INTERVAL_SECONDS: "86400"
+    volumes:
+      - fams_storage:/storage:ro
+      - ${BACKUP_DIR:-/opt/fams/backups}:/backups
+    command:
+      - sh
+      - -c
+      - |
+        set -u
+        mkdir -p /backups
+        json_escape() {
+          printf '%s' "$$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/[[:cntrl:]]/ /g'
+        }
+        write_status() {
+          status="$$1"
+          last_success="$$2"
+          attempt_at="$$3"
+          archive_name="$$4"
+          archive_size="$$5"
+          archive_count="$$6"
+          err_msg="$$7"
+          tmp_status="/backups/.last_backup.json.tmp"
+          esc_err="$$(json_escape "$$err_msg")"
+          esc_name="$$(json_escape "$$archive_name")"
+          if [ -n "$$last_success" ]; then
+            ls_json="\"$$last_success\""
+          else
+            ls_json="null"
+          fi
+          if [ -n "$$esc_name" ]; then
+            an_json="\"$$esc_name\""
+          else
+            an_json="null"
+          fi
+          if [ -n "$$archive_size" ]; then
+            as_json="$$archive_size"
+          else
+            as_json="null"
+          fi
+          if [ -n "$$esc_err" ]; then
+            er_json="\"$$esc_err\""
+          else
+            er_json="null"
+          fi
+          printf '{"status":"%s","lastSuccessAt":%s,"lastAttemptAt":"%s","lastArchiveName":%s,"lastArchiveSizeBytes":%s,"archiveCount":%s,"lastError":%s}\n' \
+            "$$status" "$$ls_json" "$$attempt_at" "$$an_json" "$$as_json" "$$archive_count" "$$er_json" > "$$tmp_status" \
+            && mv -f "$$tmp_status" /backups/last_backup.json
+        }
+        last_success=""
+        last_archive=""
+        last_size=""
+        if [ -f /backups/last_backup.json ]; then
+          last_success="$$(sed -n 's/.*"lastSuccessAt":"\([^"]*\)".*/\1/p' /backups/last_backup.json | head -n 1)"
+          last_archive="$$(sed -n 's/.*"lastArchiveName":"\([^"]*\)".*/\1/p' /backups/last_backup.json | head -n 1)"
+          last_size="$$(sed -n 's/.*"lastArchiveSizeBytes":\([0-9][0-9]*\).*/\1/p' /backups/last_backup.json | head -n 1)"
+        fi
+        run_backup() {
+          attempt_at="$$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          stamp="$$(date -u +"%Y-%m-%dT%H-%M-%SZ")"
+          work_dir="/tmp/fams_backup_$$stamp"
+          archive_name="fams_backup_$$stamp.tar.gz"
+          tmp_archive="/backups/.$$archive_name.tmp"
+          final_archive="/backups/$$archive_name"
+          rm -rf "$$work_dir" "$$tmp_archive"
+          if ! mkdir -p "$$work_dir"; then
+            echo "[backup] ERROR $$attempt_at: cannot create temp directory" >&2
+            cnt="$$(ls -1 /backups/fams_backup_*.tar.gz 2>/dev/null | wc -l | tr -d ' ')"
+            write_status "failed" "$$last_success" "$$attempt_at" "$$last_archive" "$$last_size" "$${cnt:-0}" "Cannot create temp directory"
+            return 1
+          fi
+          if ! pg_dump -h "$$POSTGRES_HOST" -p "$$POSTGRES_PORT" -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" --no-owner --no-acl -f "$$work_dir/database.sql" 2>"$$work_dir/err.log"; then
+            err="$$(tr '\n' ' ' < "$$work_dir/err.log" | cut -c1-200)"
+            echo "[backup] ERROR $$attempt_at: pg_dump failed: $$err" >&2
+            rm -rf "$$work_dir"
+            cnt="$$(ls -1 /backups/fams_backup_*.tar.gz 2>/dev/null | wc -l | tr -d ' ')"
+            write_status "failed" "$$last_success" "$$attempt_at" "$$last_archive" "$$last_size" "$${cnt:-0}" "pg_dump failed: $$err"
+            return 1
+          fi
+          if ! tar -czf "$$tmp_archive" -C "$$work_dir" database.sql -C /storage . 2>"$$work_dir/tar_err.log"; then
+            err="$$(tr '\n' ' ' < "$$work_dir/tar_err.log" | cut -c1-200)"
+            echo "[backup] ERROR $$attempt_at: tar archive failed: $$err" >&2
+            rm -rf "$$work_dir" "$$tmp_archive"
+            cnt="$$(ls -1 /backups/fams_backup_*.tar.gz 2>/dev/null | wc -l | tr -d ' ')"
+            write_status "failed" "$$last_success" "$$attempt_at" "$$last_archive" "$$last_size" "$${cnt:-0}" "tar archive failed: $$err"
+            return 1
+          fi
+          mv -f "$$tmp_archive" "$$final_archive"
+          rm -rf "$$work_dir"
+          ls -1t /backups/fams_backup_*.tar.gz 2>/dev/null | tail -n +$$((RETENTION_COUNT + 1)) | xargs -r rm -f
+          size_bytes="$$(wc -c < "$$final_archive" | tr -d ' ')"
+          cnt="$$(ls -1 /backups/fams_backup_*.tar.gz 2>/dev/null | wc -l | tr -d ' ')"
+          last_success="$$attempt_at"
+          last_archive="$$archive_name"
+          last_size="$$size_bytes"
+          write_status "ok" "$$last_success" "$$attempt_at" "$$last_archive" "$$last_size" "$${cnt:-1}" ""
+          echo "[backup] OK $$attempt_at: created $$archive_name ($${size_bytes} bytes, keeping $${cnt:-1}/$${RETENTION_COUNT})"
+          return 0
+        }
+        while true; do
+          run_backup || echo "[backup] Will retry on next daily cycle." >&2
+          sleep "$$BACKUP_INTERVAL_SECONDS"
+        done
     networks:
       - fams_internal
 

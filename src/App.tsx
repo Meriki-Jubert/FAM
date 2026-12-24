@@ -23,6 +23,7 @@ import { FocusPanel } from './components/focus/FocusPanel';
 import { GpaPanel } from './components/gpa/GpaPanel';
 import { LeaguePanel } from './components/league/LeaguePanel';
 import { LoginView } from './components/LoginView';
+import { NotificationsMenu } from './components/NotificationsMenu';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ResultAuditLogPanel } from './components/results/ResultAuditLogPanel';
@@ -322,6 +323,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <NotificationsMenu onNavigate={(tab) => setActiveTab(tab)} />
               <PWAInstallButton variant="header" />
               <ThemeToggle mode={themeMode} onChange={setThemeMode} compact />
             </div>

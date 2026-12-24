@@ -30,6 +30,16 @@ import {
   validatePdfBuffer,
 } from '../modules/results/pdfValidation.js';
 import {
+  notifyOnComment,
+  notifyOnNewResult,
+  notifyOnVerifiedResult,
+} from '../modules/notifications/notifications.service.js';
+import {
+  createResultComment,
+  getCommentById,
+  listCommentsForResult,
+} from '../modules/results/comments.service.js';
+import {
   addGradeEntry,
   createResultWithDocument,
   deleteGradeEntry,
@@ -88,6 +98,11 @@ const summaryUpdateSchema = z.object({
     (v) => (v === '' || v === null || v === undefined ? null : String(v).trim()),
     z.string().max(24).nullable(),
   ).optional(),
+});
+
+const commentInputSchema = z.object({
+  body: z.string().trim().min(1, 'Comment text is required.').max(2000, 'Comment must be 2,000 characters or fewer.'),
+  parentCommentId: z.string().uuid('Invalid parent comment ID.').optional().nullable(),
 });
 
 const pdfUpload = multer({
@@ -372,6 +387,17 @@ export function createResultsRouter(
           },
           ipAddress: getClientIp(req),
           userAgent: getUserAgent(req),
+        });
+
+        await notifyOnNewResult(pool, {
+          resultId: created.resultId,
+          studentId,
+          studentName: req.auth!.user.displayName,
+          institution: metaCheck.data.institution,
+          academicYear: metaCheck.data.academicYear,
+          semester: metaCheck.data.semester,
+        }).catch((err) => {
+          console.error('New result notification error:', err instanceof Error ? err.message : String(err));
         });
 
         const detail = await getResultDetail(pool, created.resultId);
@@ -1261,7 +1287,153 @@ export function createResultsRouter(
     });
 
     const updated = await getResultDetail(pool, existing.id);
+
+    await notifyOnVerifiedResult(pool, {
+      resultId: existing.id,
+      studentId: existing.studentId,
+      studentName: existing.studentDisplayName,
+      academicYear: existing.academicYear,
+      semester: existing.semester,
+      verifiedAtIso: updated?.verifiedAt ?? new Date().toISOString(),
+    }).catch((err) => {
+      console.error('Verify notification error:', err instanceof Error ? err.message : String(err));
+    });
+
     res.status(200).json({ result: updated });
+  }));
+
+  // List comments on a result (admin, owning student, or linked parent only)
+  router.get('/:id/comments', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const viewer = req.auth!.user;
+    const allowed = await canViewerAccessStudent(pool, viewer, existing.studentId);
+    if (!allowed || (viewer.role === 'student' && existing.deletedAt !== null)) {
+      await recordAuditEvent(pool, {
+        actorUserId: viewer.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'unauthorized_comment_read' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You do not have permission to view comments for this result.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const comments = await listCommentsForResult(pool, existing.id);
+    res.status(200).json({ comments });
+  }));
+
+  // Post a comment (linked parent) or reply (owning student) on a result. Audit logged.
+  router.post('/:id/comments', requireRole(pool, 'parent', 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const parsed = commentInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid comment.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const actor = req.auth!.user;
+    const allowed = await canViewerAccessStudent(pool, actor, existing.studentId);
+    if (!allowed) {
+      await recordAuditEvent(pool, {
+        actorUserId: actor.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'unauthorized_comment_post' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You do not have permission to comment on this result.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const parentCommentId = parsed.data.parentCommentId ?? null;
+    if (actor.role === 'student' && !parentCommentId) {
+      res.status(403).json({
+        error: 'Students can reply to a parent comment on their result.',
+        code: 'REPLY_REQUIRED',
+      });
+      return;
+    }
+
+    if (parentCommentId) {
+      const parentComment = await getCommentById(pool, parentCommentId);
+      if (!parentComment || parentComment.resultId !== existing.id) {
+        res.status(404).json({ error: 'Comment being replied to was not found on this result.', code: 'NOT_FOUND' });
+        return;
+      }
+    }
+
+    const comment = await createResultComment(pool, {
+      resultId: existing.id,
+      studentId: existing.studentId,
+      parentCommentId,
+      authorUserId: actor.id,
+      authorRole: actor.role === 'parent' ? 'parent' : 'student',
+      body: parsed.data.body,
+    });
+
+    await recordAuditEvent(pool, {
+      actorUserId: actor.id,
+      targetUserId: existing.studentId,
+      action: 'result.comment_added',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        commentId: comment.id,
+        parentCommentId: comment.parentCommentId,
+        authorRole: comment.authorRole,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+        excerpt: comment.body.slice(0, 120),
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    await notifyOnComment(pool, {
+      commentId: comment.id,
+      resultId: existing.id,
+      studentId: existing.studentId,
+      authorUserId: actor.id,
+      authorName: actor.displayName,
+      authorRole: comment.authorRole,
+      academicYear: existing.academicYear,
+      semester: existing.semester,
+      body: comment.body,
+    }).catch((err) => {
+      console.error('Comment notification error:', err instanceof Error ? err.message : String(err));
+    });
+
+    res.status(201).json({ comment });
   }));
 
   return router;

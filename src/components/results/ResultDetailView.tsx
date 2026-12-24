@@ -25,6 +25,7 @@ import type {
   ResultGrade,
   User,
 } from '../../types';
+import { ResultCommentsSection } from './ResultCommentsSection';
 
 interface ResultDetailViewProps {
   resultId: string;
@@ -1503,6 +1504,12 @@ export function ResultDetailView({
           </div>
         </section>
       </div>
+
+      <ResultCommentsSection
+        resultId={result.id}
+        currentUser={currentUser}
+        isDeleted={Boolean(result.deletedAt)}
+      />
 
       {/* Replace PDF Modal */}
       {showReplaceModal && (

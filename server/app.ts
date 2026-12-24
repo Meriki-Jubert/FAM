@@ -12,6 +12,7 @@ import { createFocusRouter } from './routes/focus.routes.js';
 import { createGpaRouter } from './routes/gpa.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createLeagueRouter } from './routes/league.routes.js';
+import { createNotificationsRouter } from './routes/notifications.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
 import type { StorageHandle } from './modules/results/storage.js';
@@ -25,6 +26,7 @@ export interface CreateAppOptions {
   loginRateLimitWindowMs: number;
   loginRateLimitMaxAttempts: number;
   geminiApiKey?: string | null;
+  backupDir?: string;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
@@ -68,7 +70,9 @@ export function createApp(options: CreateAppOptions): express.Express {
       requireAuth,
     }),
   );
-  app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth));
+  const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
+
+  app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
   app.use(
     '/api/results',
@@ -79,7 +83,8 @@ export function createApp(options: CreateAppOptions): express.Express {
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
-  app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
+  app.use('/api/notifications', createNotificationsRouter(options.pool, requireAuth));
+  app.use('/api/admin', createAdminRouter(options.pool, requireAuth, { backupDir }));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.', code: 'NOT_FOUND' });

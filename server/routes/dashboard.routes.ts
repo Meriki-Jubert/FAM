@@ -1,7 +1,10 @@
+import path from 'node:path';
 import { Router } from 'express';
 import type pg from 'pg';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import type { createAuthMiddleware } from '../middleware/auth.js';
+import { getBackupStatus } from '../modules/backup/backupStatus.service.js';
+import { buildParentChildDashboardCards } from '../modules/dashboard/parentDashboard.service.js';
 import {
   getAdminOverviewStats,
   listParentsForStudent,
@@ -11,8 +14,10 @@ import {
 export function createDashboardRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
+  options: { backupDir?: string } = {},
 ): Router {
   const router = Router();
+  const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
 
   router.use((req, res, next) => void requireAuth(req, res, next));
 
@@ -21,20 +26,24 @@ export function createDashboardRouter(
 
     if (user.role === 'admin') {
       const stats = await getAdminOverviewStats(pool);
+      const backupStatus = getBackupStatus(backupDir);
       res.status(200).json({
         role: 'admin',
         user,
         stats,
+        backupStatus,
       });
       return;
     }
 
     if (user.role === 'parent') {
       const linkedStudents = await listStudentsForViewer(pool, user);
+      const childCards = await buildParentChildDashboardCards(pool, linkedStudents);
       res.status(200).json({
         role: 'parent',
         user,
         linkedStudents,
+        childCards,
       });
       return;
     }

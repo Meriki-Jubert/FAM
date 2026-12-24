@@ -100,7 +100,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -829,6 +829,127 @@ if (!testDatabaseUrl) {
         body: { weeklyHoursTarget: 35, rewardText: 'Beach trip' },
       });
       assert.equal(adminGoalRes.status, 200);
+
+      // Phase 6 checks: parent dashboard childCards, backup-status admin RBAC, result comments & notifications
+      assert.equal((await api('/api/admin/backup-status')).status, 401);
+      assert.equal((await api('/api/admin/backup-status', { cookie: parentCookie })).status, 403);
+      assert.equal((await api('/api/admin/backup-status', { cookie: studentCookie })).status, 403);
+      const adminBackup = await api('/api/admin/backup-status', { cookie: adminCookie });
+      assert.equal(adminBackup.status, 200);
+      assert.equal((adminBackup.json.backupStatus as { retentionLimit: number }).retentionLimit, 14);
+
+      const adminDash = await api('/api/dashboard', { cookie: adminCookie });
+      assert.equal(adminDash.status, 200);
+      assert.ok(adminDash.json.backupStatus, 'Expected backupStatus on admin dashboard');
+
+      const parentDash = await api('/api/dashboard', { cookie: parentCookie });
+      assert.equal(parentDash.status, 200);
+      const childCards = parentDash.json.childCards as Array<{
+        studentId: string;
+        study: { weekHours: number; weeklyTargetHours: number };
+        streak: { currentStreak: number };
+        weakCourses: unknown[];
+        liveStatus: { status: string };
+      }>;
+      assert.equal(childCards.length, 1);
+      assert.equal(childCards[0].studentId, p2StudentId);
+      assert.ok(childCards[0].liveStatus);
+
+      // Create a fresh active result for comment & notification RBAC checks
+      const p6Form = new FormData();
+      p6Form.append('institution', 'Phase 6 Institute');
+      p6Form.append('academicYear', '2026-2027');
+      p6Form.append('semester', 'Semester 1');
+      p6Form.append('pdf', new Blob([makeMinimalValidPdf('Phase6')], { type: 'application/pdf' }), 'p6.pdf');
+      const p6Upload = await api('/api/results', {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: p6Form,
+      });
+      assert.equal(p6Upload.status, 201);
+      const p6ResultId = (p6Upload.json.result as { id: string }).id;
+
+      // Linked parent should receive a result_new notification (not other student or duplicate)
+      const parentNotifs = await api('/api/notifications', { cookie: parentCookie });
+      assert.equal(parentNotifs.status, 200);
+      const pNotifList = parentNotifs.json.notifications as Array<{ id: string; eventType: string; isRead: boolean }>;
+      assert.ok(pNotifList.some((n) => n.eventType === 'result_new'));
+
+      // Unlinked other student cannot read or post comments
+      assert.equal((await api(`/api/results/${p6ResultId}/comments`, { cookie: otherCookie })).status, 403);
+      assert.equal(
+        (
+          await api(`/api/results/${p6ResultId}/comments`, {
+            method: 'POST',
+            cookie: otherCookie,
+            body: { body: 'Sneaky comment' },
+          })
+        ).status,
+        403,
+      );
+
+      // Student cannot start a top-level comment (reply only); admin cannot post comments
+      assert.equal(
+        (
+          await api(`/api/results/${p6ResultId}/comments`, {
+            method: 'POST',
+            cookie: studentCookie,
+            body: { body: 'Top level by student' },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await api(`/api/results/${p6ResultId}/comments`, {
+            method: 'POST',
+            cookie: adminCookie,
+            body: { body: 'Admin comment' },
+          })
+        ).status,
+        403,
+      );
+
+      // Linked parent posts a comment -> student can reply -> audit log records both
+      const parentCommentRes = await api(`/api/results/${p6ResultId}/comments`, {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { body: 'Nice work uploading this promptly!' },
+      });
+      assert.equal(parentCommentRes.status, 201);
+      const parentCommentId = (parentCommentRes.json.comment as { id: string }).id;
+
+      const studentReplyRes = await api(`/api/results/${p6ResultId}/comments`, {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { body: 'Thanks! Will enter grades tonight.', parentCommentId },
+      });
+      assert.equal(studentReplyRes.status, 201);
+
+      const commentAudit = await api('/api/admin/audit-logs?action=result.comment_added&limit=10', {
+        cookie: adminCookie,
+      });
+      assert.equal(commentAudit.status, 200);
+      assert.ok((commentAudit.json.items as Array<unknown>).length >= 2);
+
+      // Student notification scoped strictly to self (cannot mark parent notification read)
+      const studentNotifs = await api('/api/notifications', { cookie: studentCookie });
+      assert.equal(studentNotifs.status, 200);
+      const stuNotifList = studentNotifs.json.notifications as Array<{ id: string; eventType: string }>;
+      assert.ok(stuNotifList.some((n) => n.eventType === 'comment_new'));
+
+      const parentOnlyNotif = pNotifList.find((n) => n.eventType === 'result_new')!;
+      assert.equal(
+        (await api(`/api/notifications/${parentOnlyNotif.id}/read`, { method: 'POST', cookie: studentCookie }))
+          .status,
+        404,
+      );
+      assert.equal(
+        (await api(`/api/notifications/${parentOnlyNotif.id}/read`, { method: 'POST', cookie: parentCookie }))
+          .status,
+        200,
+      );
+      assert.equal((await api('/api/notifications/read-all', { method: 'POST', cookie: studentCookie })).status, 200);
     });
 
     it('rate limits repeated failed login attempts', async () => {

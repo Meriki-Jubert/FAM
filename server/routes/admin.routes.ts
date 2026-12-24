@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Router } from 'express';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import {
   recordAuditEvent,
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
+import { getBackupStatus } from '../modules/backup/backupStatus.service.js';
 import {
   assignGradingScaleToStudent,
   createGradingScale,
@@ -108,11 +110,18 @@ function isPgUniqueViolation(err: unknown): boolean {
 export function createAdminRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
+  options: { backupDir?: string } = {},
 ): Router {
   const router = Router();
+  const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
 
   router.use((req, res, next) => void requireAuth(req, res, next));
   router.use(requireRole(pool, 'admin'));
+
+  router.get('/backup-status', asyncHandler(async (_req, res) => {
+    const backupStatus = getBackupStatus(backupDir);
+    res.status(200).json({ backupStatus });
+  }));
 
   router.get('/users', asyncHandler(async (req, res) => {
     const roleRaw = typeof req.query.role === 'string' ? req.query.role : undefined;

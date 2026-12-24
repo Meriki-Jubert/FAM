@@ -83,6 +83,7 @@ const ACTION_LABELS: Record<string, string> = {
   'focus.session_stopped': 'Focus session stopped',
   'focus.session_deleted': 'Focus session deleted',
   'league.family_goal_updated': 'Family goal updated',
+  'result.comment_added': 'Result comment added',
 };
 
 export function formatAuditAction(action: string): string {
@@ -101,6 +102,7 @@ export const RESULT_AUDIT_ACTION_OPTIONS = [
   { value: 'result.unverified', label: 'Returned to unverified' },
   { value: 'result.auto_extracted', label: 'PDF auto-read (local)' },
   { value: 'result.ai_extracted', label: 'PDF read (AI fallback)' },
+  { value: 'result.comment_added', label: 'Result comment added' },
 ];
 
 export const AUDIT_ACTION_OPTIONS = [

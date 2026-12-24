@@ -7,6 +7,7 @@ import { ensureInitialAdmin } from './db/seed.js';
 import { purgeExpiredSessions } from './modules/auth/session.js';
 import { reconcileRunningSessions } from './modules/focus/focus.service.js';
 import { finalizePastWeeklyChampions } from './modules/league/league.service.js';
+import { sweepCompletedWeeklyTargetNotifications } from './modules/notifications/notifications.service.js';
 import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
 import { loadTlsCredentials } from './tls.js';
 
@@ -54,9 +55,15 @@ async function main(): Promise<void> {
   await finalizePastWeeklyChampions(pool).catch((err) => {
     console.error('Initial league champion sweep error:', err instanceof Error ? err.message : String(err));
   });
+  await sweepCompletedWeeklyTargetNotifications(pool).catch((err) => {
+    console.error('Initial weekly target notification sweep error:', err instanceof Error ? err.message : String(err));
+  });
   const leagueSweepTimer = setInterval(() => {
     finalizePastWeeklyChampions(pool).catch((err) => {
       console.error('League champion sweep error:', err instanceof Error ? err.message : String(err));
+    });
+    sweepCompletedWeeklyTargetNotifications(pool).catch((err) => {
+      console.error('Weekly target notification sweep error:', err instanceof Error ? err.message : String(err));
     });
   }, 60 * 60 * 1000);
   leagueSweepTimer.unref();
@@ -70,6 +77,7 @@ async function main(): Promise<void> {
     loginRateLimitWindowMs: config.loginRateLimitWindowMs,
     loginRateLimitMaxAttempts: config.loginRateLimitMaxAttempts,
     geminiApiKey: config.geminiApiKey,
+    backupDir: config.backupDir,
   });
 
   const server = https.createServer(
