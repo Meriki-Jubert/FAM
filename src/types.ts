@@ -384,3 +384,110 @@ export interface StudentGpaReport {
   unverifiedResultCount: number;
   reports: ScaleGpaReport[];
 }
+
+export type FocusSessionStatus = 'running' | 'paused' | 'completed';
+export type FocusPauseReason = 'manual' | 'checkin_timeout' | null;
+export type FocusEndReason = 'manual' | 'auto_3h' | null;
+export type FocusCourseSource = 'result' | 'custom';
+
+export interface FocusCourseOption {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  source: FocusCourseSource;
+  semesterLabel: string;
+  grade: string | null;
+  mark: number | null;
+  percentMark: number | null;
+  earnsCredit: boolean | null;
+}
+
+export interface FocusGoals {
+  dailyTargetMinutes: number;
+  weeklyTargetMinutes: number;
+  updatedAt: string | null;
+}
+
+export interface FocusSessionDTO {
+  id: string;
+  studentId: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  source: FocusCourseSource;
+  status: FocusSessionStatus;
+  startedAt: string;
+  lastResumedAt: string | null;
+  accumulatedSeconds: number;
+  durationSeconds: number;
+  liveElapsedSeconds: number;
+  checkinPending: boolean;
+  checkinPromptedAt: string | null;
+  checkinDeadlineAt: string | null;
+  nextCheckinAt: string | null;
+  capAt: string | null;
+  pauseReason: FocusPauseReason;
+  endedAt: string | null;
+  endReason: FocusEndReason;
+}
+
+export interface StudentLiveStatus {
+  studentId: string;
+  displayName: string;
+  username: string;
+  status: 'studying' | 'paused' | 'idle';
+  courseCode: string | null;
+  courseName: string | null;
+  elapsedSeconds: number;
+  checkinPending: boolean;
+  pauseReason: FocusPauseReason;
+  startedAt: string | null;
+}
+
+export interface CourseFocusAggregation {
+  courseCode: string;
+  courseName: string;
+  todaySeconds: number;
+  weekSeconds: number;
+  monthSeconds: number;
+  sessionCount: number;
+}
+
+export interface FocusPeriodTotals {
+  todaySeconds: number;
+  weekSeconds: number;
+  monthSeconds: number;
+  dayLabel: string;
+  weekLabel: string;
+  monthLabel: string;
+  courses: CourseFocusAggregation[];
+}
+
+export interface CourseStudySuggestion {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  grade: string | null;
+  isWeak: boolean;
+  suggestedHours: number;
+  currentWeekHours: number;
+  reason: string;
+}
+
+export interface StudentFocusReport {
+  studentId: string;
+  timezone: string;
+  serverNow: string;
+  goals: FocusGoals;
+  activeSession: FocusSessionDTO | null;
+  lastNotice: {
+    code: 'auto_3h' | 'checkin_timeout';
+    message: string;
+    at: string;
+  } | null;
+  courses: FocusCourseOption[];
+  report: FocusPeriodTotals;
+  suggestions: CourseStudySuggestion[];
+  recentSessions: FocusSessionDTO[];
+  deletedSessionCount: number;
+}

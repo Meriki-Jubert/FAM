@@ -1,4 +1,4 @@
-import { ArrowRight, FileText, History, Link2, Scale, ScrollText, TrendingUp, UserCheck, Users } from 'lucide-react';
+import { ArrowRight, FileText, History, Link2, Scale, ScrollText, Timer, TrendingUp, UserCheck, Users } from 'lucide-react';
 import { formatRoleLabel, formatTimestamp } from '../lib/format';
 import type { DashboardData } from '../types';
 import { RoadmapSection } from './RoadmapSection';
@@ -8,7 +8,7 @@ interface RoleDashboardProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  onNavigate?: (tab: 'results' | 'gpa' | 'history' | 'scales' | 'users' | 'links' | 'audit') => void;
+  onNavigate?: (tab: 'results' | 'gpa' | 'focus' | 'history' | 'scales' | 'users' | 'links' | 'audit') => void;
 }
 
 export function RoleDashboard({
@@ -144,6 +144,17 @@ export function RoleDashboard({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate('focus')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Focus Timer
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('scales')}
                 className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
               >
@@ -238,7 +249,7 @@ export function RoleDashboard({
             </div>
           )}
           {onNavigate && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <button
                 type="button"
                 onClick={() => onNavigate('results')}
@@ -263,6 +274,17 @@ export function RoleDashboard({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate('focus')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Study Hours
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('history')}
                 className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
               >
@@ -280,7 +302,7 @@ export function RoleDashboard({
       {data.role === 'student' && (
         <section aria-labelledby="linked-parents-heading" className="space-y-4">
           {onNavigate && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => onNavigate('results')}
@@ -300,6 +322,17 @@ export function RoleDashboard({
                 <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
                   <TrendingUp className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
                   GPA &amp; Analytics
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('focus')}
+                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  Focus Timer
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>

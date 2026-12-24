@@ -1,24 +1,17 @@
-import { Clock, RefreshCw, Compass, Wrench, Sparkles } from 'lucide-react';
+import { RefreshCw, Compass, Wrench, Sparkles } from 'lucide-react';
 import type { UserRole } from '../types';
 
 interface RoadmapItem {
   phase: string;
   title: string;
   summary: string;
-  Icon: typeof Clock;
+  Icon: typeof RefreshCw;
   roles: UserRole[];
 }
 
 const ROADMAP_ITEMS: RoadmapItem[] = [
   {
-    phase: 'Phase 3.5',
-    title: 'Study Timer & Goals',
-    summary: 'Focus session logging, daily and weekly study targets, course summaries, and streaks.',
-    Icon: Clock,
-    roles: ['admin', 'parent', 'student'],
-  },
-  {
-    phase: 'Phase 4',
+    phase: 'Phase 5',
     title: 'Offline Sync Engine',
     summary: 'IndexedDB local storage, pending change queues, automatic reconnect sync, and conflict checks.',
     Icon: RefreshCw,
@@ -64,7 +57,7 @@ export function RoadmapSection({ role }: RoadmapSectionProps) {
           Upcoming Modules
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Deferred beyond Phase 3 GPA
+          Deferred beyond Phase 4 Focus Timer
         </p>
       </div>
 

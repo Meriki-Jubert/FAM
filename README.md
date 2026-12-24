@@ -1,8 +1,8 @@
-# Family Academic Management System (FAMS) — Phase 1, 2, 2.5 & 3
+# Family Academic Management System (FAMS) — Phase 1, 2, 2.5, 3 & 4
 
-Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, and an audit log.
+Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, a server-authoritative Focus Timer with anti-cheat check-ins and live parent status, and an audit log.
 
-No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. Study timer and later modules are deferred.
+No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. XP, leaderboards, and later modules are deferred.
 
 ---
 
@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), and Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts (wrapped titles, scanned PDF notice, `UB /4.0` GPA recomputation, `CA_EXAM_MISMATCH`, `EXAM_ZERO`, `MISSING_FIELDS`, `GPA_MISMATCH`, and AI fallback disabled check):
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts (wrapped titles, scanned PDF notice, `UB /4.0` GPA recomputation, `CA_EXAM_MISMATCH`, `EXAM_ZERO`, `MISSING_FIELDS`, `GPA_MISMATCH`, and AI fallback disabled check), Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), and Phase 4 Focus Timer (`Africa/Douala` Monday-start weeks, pause/resume segments, 45-min check-in prompt and 5-min timeout rollback, 3-hour auto-stop, reporting, and study-hour suggestions):
 ```bash
 npm test
 ```
@@ -198,22 +198,23 @@ Verified behaviors:
 
 ---
 
-## Included Roles & Capabilities (Phase 1 & Phase 2)
+## Included Roles & Capabilities (Phase 1–4)
 
-- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, create and assign grading scales per student, review all submitted results and PDF versions, and filter/search the full audit log.
-- **Parent**: View linked students, filter results by student/year/semester/status, inspect and download PDFs (including archived/replaced versions and optionally soft-deleted records), review read-only grades with Verified/Unverified status, and read the scoped Results Activity Log.
-- **Student**: Upload PDF results (max 10 MB, validated by content, duplicate SHA-256 blocked), enter/edit/delete course grades validated against the assigned grading scale, view/download the PDF beside the grade form, verify grades, replace PDFs (keeping old versions), and soft-delete entries (keeping PDFs on disk).
+- **Administrator**: Create users, reset passwords (forcing change on next sign-in), disable/reactivate accounts, link/unlink parents to students, create and assign grading scales per student, review all submitted results, GPA summaries, live focus status, and filter/search the full audit log (including deleted focus sessions).
+- **Parent**: View linked students, filter results by student/year/semester/status, inspect and download PDFs (including archived/replaced versions and optionally soft-deleted records), review read-only grades and GPA/resits, see who is studying now and hours per course (read-only), and read the scoped Results Activity Log.
+- **Student**: Upload PDF results (max 10 MB, validated by content, duplicate SHA-256 blocked), enter/edit/delete course grades validated against the assigned grading scale, verify grades, replace PDFs (keeping old versions), soft-delete entries (keeping PDFs on disk), track GPA/resits, and run the server-timed Focus Timer (one active timer per student, 45-min check-in prompt, 5-min auto-pause rollback, 3-hour auto-stop, daily/weekly goals, and suggested hours per course).
 
 ---
 
-## Upgrading to Phase 2, 2.5 & 3
+## Upgrading to Phase 2, 2.5, 3 & 4
 
-`001_initial_schema.sql`, `002_results_and_grading_scales.sql`, and `003_pdf_extraction_and_ub_scale.sql` are untouched. On container start, FAMS automatically applies:
+`001_initial_schema.sql`, `002_results_and_grading_scales.sql`, `003_pdf_extraction_and_ub_scale.sql`, and `004_gpa_and_resits.sql` are untouched. On container start, FAMS automatically applies:
 - `002_results_and_grading_scales.sql` (result PDFs, grades, verification, grading scales)
 - `003_pdf_extraction_and_ub_scale.sql` (extraction summary columns, `ca_mark`/`exam_mark`, `printed_gpa`/`credits_earned`, `grade_points`, and the seeded **`UB /4.0`** scale: `A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0`)
 - `004_gpa_and_resits.sql` (per-grade `grade_earns_credit` rules with `UB /4.0` defaulting to `F`, `D`, and `D+` not earning credit; `app_settings` for retake policy `'all_attempts'`/`'latest_attempt'` and weak-course threshold; and `resit_statuses` for tracking `pending` / `registered` / `passed`)
+- `005_focus_timer.sql` (server-authoritative `focus_sessions` with partial unique index enforcing one active timer per student, `focus_courses` for current-semester custom courses, and `focus_goals` for daily/weekly targets in `Africa/Douala` with Monday-start weeks)
 
-All existing users, family links, sessions, results, and audit logs are preserved.
+All existing users, family links, sessions, results, GPA settings, and audit logs are preserved.
 
 ### Optional AI Fallback (`GEMINI_API_KEY`)
 

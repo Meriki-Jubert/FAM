@@ -5,6 +5,7 @@ import { runMigrations } from './db/migrate.js';
 import { createPool, waitForDatabase } from './db/pool.js';
 import { ensureInitialAdmin } from './db/seed.js';
 import { purgeExpiredSessions } from './modules/auth/session.js';
+import { reconcileRunningSessions } from './modules/focus/focus.service.js';
 import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
 import { loadTlsCredentials } from './tls.js';
 
@@ -39,6 +40,16 @@ async function main(): Promise<void> {
   }, 60 * 60 * 1000);
   cleanupTimer.unref();
 
+  await reconcileRunningSessions(pool).catch((err) => {
+    console.error('Initial focus timer sweep error:', err instanceof Error ? err.message : String(err));
+  });
+  const focusSweepTimer = setInterval(() => {
+    reconcileRunningSessions(pool).catch((err) => {
+      console.error('Focus timer sweep error:', err instanceof Error ? err.message : String(err));
+    });
+  }, 60 * 1000);
+  focusSweepTimer.unref();
+
   const app = createApp({
     pool,
     storage,
@@ -66,6 +77,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down FAMS gracefully...`);
     clearInterval(cleanupTimer);
+    clearInterval(focusSweepTimer);
     server.close(() => {
       pool
         .end()

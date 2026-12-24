@@ -26,6 +26,23 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function formatDurationHms(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatDurationShort(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  if (h === 0 && m === 0) return safe > 0 ? `${safe}s` : '0m';
+  if (h === 0) return `${m}m`;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 const ACTION_LABELS: Record<string, string> = {
   'system.seed_admin': 'Initial admin created',
   'auth.login_success': 'Sign-in succeeded',
@@ -57,6 +74,13 @@ const ACTION_LABELS: Record<string, string> = {
   'result.ai_extracted': 'PDF read (AI fallback)',
   'admin.settings_updated': 'Academic settings updated',
   'gpa.resit_status_updated': 'Resit status updated',
+  'focus.course_added': 'Focus course added',
+  'focus.goals_updated': 'Study goals updated',
+  'focus.session_started': 'Focus session started',
+  'focus.session_paused': 'Focus session paused',
+  'focus.session_resumed': 'Focus session resumed',
+  'focus.session_stopped': 'Focus session stopped',
+  'focus.session_deleted': 'Focus session deleted',
 };
 
 export function formatAuditAction(action: string): string {
@@ -97,6 +121,13 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'admin.grading_scale_assigned', label: 'Grading scale assigned' },
   { value: 'admin.settings_updated', label: 'Academic settings updated' },
   { value: 'gpa.resit_status_updated', label: 'Resit status updated' },
+  { value: 'focus.course_added', label: 'Focus course added' },
+  { value: 'focus.goals_updated', label: 'Study goals updated' },
+  { value: 'focus.session_started', label: 'Focus session started' },
+  { value: 'focus.session_paused', label: 'Focus session paused' },
+  { value: 'focus.session_resumed', label: 'Focus session resumed' },
+  { value: 'focus.session_stopped', label: 'Focus session stopped' },
+  { value: 'focus.session_deleted', label: 'Focus session deleted' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

@@ -100,7 +100,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -662,6 +662,101 @@ if (!testDatabaseUrl) {
         ).status,
         200,
       );
+
+      // Phase 4 checks: Focus timer RBAC, custom course, single active timer, parent live status, no manual time, delete audit
+      assert.equal((await api('/api/focus')).status, 401);
+      assert.equal((await api(`/api/focus?studentId=${p2OtherStudentId}`, { cookie: studentCookie })).status, 403);
+      assert.equal((await api(`/api/focus?studentId=${p2OtherStudentId}`, { cookie: parentCookie })).status, 403);
+      assert.equal((await api(`/api/focus?studentId=${p2StudentId}`, { cookie: parentCookie })).status, 200);
+      assert.equal((await api('/api/focus', { cookie: studentCookie })).status, 200);
+
+      // Parents and admins are strictly read-only on focus mutations
+      for (const roleCookie of [parentCookie, adminCookie]) {
+        assert.equal(
+          (
+            await api('/api/focus/courses', {
+              method: 'POST',
+              cookie: roleCookie,
+              body: { courseCode: 'CSC205', courseName: 'Operating Systems', creditValue: 4 },
+            })
+          ).status,
+          403,
+        );
+        assert.equal(
+          (
+            await api('/api/focus/goals', {
+              method: 'PUT',
+              cookie: roleCookie,
+              body: { dailyTargetMinutes: 90, weeklyTargetMinutes: 450 },
+            })
+          ).status,
+          403,
+        );
+        assert.equal(
+          (
+            await api('/api/focus/sessions/start', {
+              method: 'POST',
+              cookie: roleCookie,
+              body: { courseCode: 'CSC205', courseName: 'Operating Systems', creditValue: 4, source: 'custom' },
+            })
+          ).status,
+          403,
+        );
+      }
+
+      // Student adds custom course and starts timer (extra manual duration field is ignored)
+      const addCourse = await api('/api/focus/courses', {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { courseCode: 'CSC205', courseName: 'Operating Systems', creditValue: 4 },
+      });
+      assert.equal(addCourse.status, 201);
+
+      const startTimer = await api('/api/focus/sessions/start', {
+        method: 'POST',
+        cookie: studentCookie,
+        body: {
+          courseCode: 'CSC205',
+          courseName: 'Operating Systems',
+          creditValue: 4,
+          source: 'custom',
+          durationSeconds: 99999,
+        },
+      });
+      assert.equal(startTimer.status, 201);
+      const sessionObj = startTimer.json.session as { id: string; status: string; durationSeconds: number };
+      assert.equal(sessionObj.status, 'running');
+      assert.equal(sessionObj.durationSeconds, 0);
+
+      // Second concurrent timer is blocked with 409 ACTIVE_TIMER_EXISTS
+      const dupStart = await api('/api/focus/sessions/start', {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { courseCode: 'MTH101', courseName: 'Calculus I', creditValue: 4, source: 'result' },
+      });
+      assert.equal(dupStart.status, 409);
+      assert.equal(dupStart.json.code, 'ACTIVE_TIMER_EXISTS');
+
+      // Linked parent sees student as studying live
+      const parentFocus = await api(`/api/focus?studentId=${p2StudentId}`, { cookie: parentCookie });
+      assert.equal(parentFocus.status, 200);
+      const liveStatuses = parentFocus.json.liveStatuses as Array<{ studentId: string; status: string; courseCode: string | null }>;
+      const stuLive = liveStatuses.find((l) => l.studentId === p2StudentId);
+      assert.equal(stuLive?.status, 'studying');
+      assert.equal(stuLive?.courseCode, 'CSC205');
+
+      // Pause, resume, stop, then delete (logged in audit_logs)
+      assert.equal((await api(`/api/focus/sessions/${sessionObj.id}/pause`, { method: 'POST', cookie: studentCookie })).status, 200);
+      assert.equal((await api(`/api/focus/sessions/${sessionObj.id}/resume`, { method: 'POST', cookie: studentCookie })).status, 200);
+      assert.equal((await api(`/api/focus/sessions/${sessionObj.id}/stop`, { method: 'POST', cookie: studentCookie })).status, 200);
+
+      // Parent cannot delete student session
+      assert.equal((await api(`/api/focus/sessions/${sessionObj.id}`, { method: 'DELETE', cookie: parentCookie })).status, 403);
+      assert.equal((await api(`/api/focus/sessions/${sessionObj.id}`, { method: 'DELETE', cookie: studentCookie })).status, 200);
+
+      const adminAudit = await api('/api/admin/audit-logs?action=focus.session_deleted&limit=20', { cookie: adminCookie });
+      assert.equal(adminAudit.status, 200);
+      assert.ok((adminAudit.json.items as Array<{ action: string }>).some((i) => i.action === 'focus.session_deleted'));
     });
 
     it('rate limits repeated failed login attempts', async () => {

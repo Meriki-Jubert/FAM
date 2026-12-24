@@ -8,6 +8,7 @@ import { LoginRateLimiter } from './modules/auth/rateLimit.js';
 import { createAdminRouter } from './routes/admin.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createDashboardRouter } from './routes/dashboard.routes.js';
+import { createFocusRouter } from './routes/focus.routes.js';
 import { createGpaRouter } from './routes/gpa.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
@@ -75,6 +76,7 @@ export function createApp(options: CreateAppOptions): express.Express {
     }),
   );
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
+  app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/admin', createAdminRouter(options.pool, requireAuth));
 
   app.use('/api', (_req, res) => {

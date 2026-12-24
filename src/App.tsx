@@ -6,6 +6,7 @@ import {
   LogOut,
   Scale,
   ScrollText,
+  Timer,
   TrendingUp,
   User as UserIcon,
   Users,
@@ -17,6 +18,7 @@ import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
 import { LinksPanel } from './components/admin/LinksPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
 import { ChangePasswordView } from './components/ChangePasswordView';
+import { FocusPanel } from './components/focus/FocusPanel';
 import { GpaPanel } from './components/gpa/GpaPanel';
 import { LoginView } from './components/LoginView';
 import { OfflineBanner } from './components/OfflineBanner';
@@ -30,7 +32,17 @@ import { ApiError, apiRequest } from './lib/api';
 import { formatRoleLabel } from './lib/format';
 import type { DashboardData, User } from './types';
 
-type AppTab = 'home' | 'results' | 'gpa' | 'history' | 'scales' | 'users' | 'links' | 'audit' | 'account';
+type AppTab =
+  | 'home'
+  | 'results'
+  | 'gpa'
+  | 'focus'
+  | 'history'
+  | 'scales'
+  | 'users'
+  | 'links'
+  | 'audit'
+  | 'account';
 
 interface NavItem {
   id: AppTab;
@@ -178,6 +190,7 @@ export default function App() {
           { id: 'home', label: 'Overview', Icon: Home },
           { id: 'results', label: 'Results', Icon: FileText },
           { id: 'gpa', label: 'GPA', Icon: TrendingUp },
+          { id: 'focus', label: 'Focus', Icon: Timer },
           { id: 'scales', label: 'Scales', Icon: Scale },
           { id: 'users', label: 'Users', Icon: Users },
           { id: 'links', label: 'Links', Icon: Link2 },
@@ -189,6 +202,7 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
+            { id: 'focus', label: 'Focus', Icon: Timer },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -196,6 +210,7 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
+            { id: 'focus', label: 'Focus', Icon: Timer },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -203,12 +218,25 @@ export default function App() {
     user.role === 'admin'
       ? [
           { id: 'home', label: 'Overview', Icon: Home },
-          { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa', 'scales'] },
+          {
+            id: 'results',
+            label: 'Study',
+            Icon: FileText,
+            activeGroup: ['results', 'gpa', 'focus', 'scales'],
+          },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
-      : desktopNavItems;
+      : user.role === 'parent'
+        ? [
+            { id: 'home', label: 'Overview', Icon: Home },
+            { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa'] },
+            { id: 'focus', label: 'Focus', Icon: Timer },
+            { id: 'history', label: 'History', Icon: History },
+            { id: 'account', label: 'Account', Icon: UserIcon },
+          ]
+        : desktopNavItems;
 
   const mobileGridClass =
     mobileNavItems.length === 5
@@ -289,12 +317,77 @@ export default function App() {
 
           {/* Main Workspace */}
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 lg:pb-10 lg:pt-8">
-            {/* Compact Mobile Sub-Tabs for Admin */}
-            {user.role === 'admin' && (activeTab === 'results' || activeTab === 'gpa' || activeTab === 'scales') && (
+            {/* Compact Mobile Sub-Tabs for Admin & Parent */}
+            {user.role === 'admin' &&
+              (activeTab === 'results' ||
+                activeTab === 'gpa' ||
+                activeTab === 'focus' ||
+                activeTab === 'scales') && (
+                <div
+                  className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  role="tablist"
+                  aria-label="Study and results sections"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'results'}
+                    onClick={() => setActiveTab('results')}
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors ${
+                      activeTab === 'results'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Results
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'gpa'}
+                    onClick={() => setActiveTab('gpa')}
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors ${
+                      activeTab === 'gpa'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    GPA
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'focus'}
+                    onClick={() => setActiveTab('focus')}
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors ${
+                      activeTab === 'focus'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Focus
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'scales'}
+                    onClick={() => setActiveTab('scales')}
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors ${
+                      activeTab === 'scales'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Scales
+                  </button>
+                </div>
+              )}
+
+            {user.role === 'parent' && (activeTab === 'results' || activeTab === 'gpa') && (
               <div
-                className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                 role="tablist"
-                aria-label="Results sections"
+                aria-label="Results and GPA"
               >
                 <button
                   type="button"
@@ -321,19 +414,6 @@ export default function App() {
                   }`}
                 >
                   GPA
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'scales'}
-                  onClick={() => setActiveTab('scales')}
-                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
-                    activeTab === 'scales'
-                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Scales
                 </button>
               </div>
             )}
@@ -386,6 +466,8 @@ export default function App() {
             {activeTab === 'results' && <ResultsPanel currentUser={user} />}
 
             {activeTab === 'gpa' && <GpaPanel currentUser={user} />}
+
+            {activeTab === 'focus' && <FocusPanel currentUser={user} />}
 
             {activeTab === 'history' && user.role === 'parent' && (
               <ResultAuditLogPanel currentUser={user} />
