@@ -102,7 +102,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS semester_wrapped_periods, planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -1265,6 +1265,116 @@ if (!testDatabaseUrl) {
         );
       }
       assert.equal((await api(`/api/planner/exams/${examId}`, { method: 'DELETE', cookie: studentCookie })).status, 200);
+
+      // Phase 9 checks: Semester Wrapped RBAC, unlock gating, admin early preview
+      assert.equal((await api('/api/wrapped')).status, 401);
+      assert.equal(
+        (await api('/api/wrapped/periods', {
+          method: 'POST',
+          cookie: studentCookie,
+          body: {
+            studentId: p2StudentId,
+            label: 'Student Blocked',
+            startDate: '2026-01-01',
+            endDate: '2026-05-01',
+          },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/wrapped/periods', {
+          method: 'POST',
+          cookie: parentCookie,
+          body: {
+            studentId: p2StudentId,
+            label: 'Parent Blocked',
+            startDate: '2026-01-01',
+            endDate: '2026-05-01',
+          },
+        })).status,
+        403,
+      );
+
+      // Admin creates a future-ending (locked) semester period for p2StudentId
+      const futureEnd = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const pastStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const createWrappedRes = await api('/api/wrapped/periods', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: {
+          studentId: p2StudentId,
+          label: 'Phase 9 Test Semester',
+          startDate: pastStart,
+          endDate: futureEnd,
+        },
+      });
+      assert.equal(createWrappedRes.status, 201);
+      const wrappedPeriodId = (createWrappedRes.json.period as { id: string }).id;
+
+      // Student & linked parent see locked state and empty cards even if they pass ?preview=1
+      const stuLocked = await api(`/api/wrapped?periodId=${wrappedPeriodId}&preview=1`, { cookie: studentCookie });
+      assert.equal(stuLocked.status, 200);
+      const stuLockedReport = stuLocked.json.report as { unlocked: boolean; isPreview: boolean; cards: unknown[] };
+      assert.equal(stuLockedReport.unlocked, false);
+      assert.equal(stuLockedReport.isPreview, false);
+      assert.deepEqual(stuLockedReport.cards, []);
+
+      const parentLocked = await api(`/api/wrapped?studentId=${p2StudentId}&periodId=${wrappedPeriodId}&preview=1`, {
+        cookie: parentCookie,
+      });
+      assert.equal(parentLocked.status, 200);
+      const parentLockedReport = parentLocked.json.report as { unlocked: boolean; isPreview: boolean; cards: unknown[] };
+      assert.equal(parentLockedReport.unlocked, false);
+      assert.equal(parentLockedReport.isPreview, false);
+      assert.deepEqual(parentLockedReport.cards, []);
+
+      // Unlinked student and unlinked parent cannot read p2OtherStudentId's Wrapped
+      assert.equal((await api(`/api/wrapped?studentId=${p2OtherStudentId}`, { cookie: otherCookie })).status, 200);
+      assert.equal((await api(`/api/wrapped?studentId=${p2OtherStudentId}`, { cookie: studentCookie })).status, 403);
+      assert.equal((await api(`/api/wrapped?studentId=${p2OtherStudentId}`, { cookie: parentCookie })).status, 403);
+      assert.equal((await api(`/api/wrapped?studentId=${p2StudentId}`, { cookie: otherCookie })).status, 403);
+
+      // Admin sees locked state without preview=1, and early preview with preview=1
+      const adminLocked = await api(`/api/wrapped?studentId=${p2StudentId}&periodId=${wrappedPeriodId}`, {
+        cookie: adminCookie,
+      });
+      assert.equal(adminLocked.status, 200);
+      const adminLockedReport = adminLocked.json.report as { unlocked: boolean; isPreview: boolean; cards: unknown[] };
+      assert.equal(adminLockedReport.unlocked, false);
+      assert.equal(adminLockedReport.isPreview, false);
+      assert.deepEqual(adminLockedReport.cards, []);
+
+      const adminPreview = await api(`/api/wrapped?studentId=${p2StudentId}&periodId=${wrappedPeriodId}&preview=1`, {
+        cookie: adminCookie,
+      });
+      assert.equal(adminPreview.status, 200);
+      const adminPreviewReport = adminPreview.json.report as { unlocked: boolean; isPreview: boolean };
+      assert.equal(adminPreviewReport.isPreview, true);
+
+      // Admin moves endDate into the past -> unlocks for student and linked parent
+      const pastEnd = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const updateWrappedRes = await api(`/api/wrapped/periods/${wrappedPeriodId}`, {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { endDate: pastEnd },
+      });
+      assert.equal(updateWrappedRes.status, 200);
+
+      const stuUnlocked = await api(`/api/wrapped?periodId=${wrappedPeriodId}`, { cookie: studentCookie });
+      assert.equal(stuUnlocked.status, 200);
+      assert.equal((stuUnlocked.json.report as { unlocked: boolean }).unlocked, true);
+
+      const parentUnlocked = await api(`/api/wrapped?studentId=${p2StudentId}&periodId=${wrappedPeriodId}`, {
+        cookie: parentCookie,
+      });
+      assert.equal(parentUnlocked.status, 200);
+      assert.equal((parentUnlocked.json.report as { unlocked: boolean }).unlocked, true);
+
+      // Admin deletes the period
+      assert.equal(
+        (await api(`/api/wrapped/periods/${wrappedPeriodId}`, { method: 'DELETE', cookie: adminCookie })).status,
+        200,
+      );
     });
 
     it('rate limits repeated failed login attempts', async () => {

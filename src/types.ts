@@ -911,4 +911,66 @@ export interface ParentPlannerViewDTO {
   adherence: PlannerAdherenceSummary;
 }
 
+export type WrappedCardType =
+  | 'intro'
+  | 'total_hours'
+  | 'top_course'
+  | 'longest_session'
+  | 'best_streak'
+  | 'favourite_time'
+  | 'achievements'
+  | 'gpa'
+  | 'course_jump'
+  | 'family_hours'
+  | 'recap';
 
+export type WrappedCardTheme =
+  | 'midnight'
+  | 'emerald'
+  | 'ocean'
+  | 'amber'
+  | 'plum'
+  | 'slate'
+  | 'teal'
+  | 'copper';
+
+export interface WrappedCardDTO {
+  id: string;
+  type: WrappedCardType;
+  theme: WrappedCardTheme;
+  kicker: string;
+  title: string;
+  heroValue: string;
+  heroUnit?: string;
+  subtitle: string;
+  details: Array<{ label: string; value: string }>;
+  bars?: Array<{ label: string; valueLabel: string; percent: number }>;
+  items?: string[];
+  periodLabel: string;
+  studentName: string;
+  dateRangeLabel: string;
+}
+
+export interface WrappedPeriodDTO {
+  id: string;
+  studentId: string;
+  studentName: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  academicYear: string | null;
+  semesterName: string | null;
+  unlocked: boolean;
+  daysUntilUnlock: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WrappedReportDTO {
+  period: WrappedPeriodDTO;
+  timezone: string;
+  unlocked: boolean;
+  isPreview: boolean;
+  hasAnyData: boolean;
+  cards: WrappedCardDTO[];
+}

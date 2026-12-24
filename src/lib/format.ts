@@ -92,6 +92,9 @@ const ACTION_LABELS: Record<string, string> = {
   'tool.deleted': 'Tool deleted',
   'planner.settings_updated': 'Planner routine updated',
   'planner.deadline_added': 'Exam/assignment added',
+  'wrapped.period_created': 'Wrapped semester added',
+  'wrapped.period_updated': 'Wrapped semester updated',
+  'wrapped.period_deleted': 'Wrapped semester deleted',
 };
 
 export function formatAuditAction(action: string): string {
@@ -150,6 +153,9 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'tool.deleted', label: 'Tool deleted' },
   { value: 'planner.settings_updated', label: 'Planner routine updated' },
   { value: 'planner.deadline_added', label: 'Exam/assignment added' },
+  { value: 'wrapped.period_created', label: 'Wrapped semester added' },
+  { value: 'wrapped.period_updated', label: 'Wrapped semester updated' },
+  { value: 'wrapped.period_deleted', label: 'Wrapped semester deleted' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

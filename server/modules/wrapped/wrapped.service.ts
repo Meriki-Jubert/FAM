@@ -1,0 +1,535 @@
+import crypto from 'node:crypto';
+import type pg from 'pg';
+import { FOCUS_TIMEZONE, formatDoualaDateKey } from '../focus/doualaTime.js';
+import { reconcileRunningSessions } from '../focus/focus.service.js';
+import { reconcileTimerState, type FocusSessionStateInput } from '../focus/timerEngine.js';
+import { getStudentGpaReport } from '../gpa/gpa.service.js';
+import type { ScaleGpaReport, SemesterGpaSummary } from '../gpa/gpaEngine.js';
+import {
+  buildSemesterWrappedCards,
+  getDaysUntilUnlock,
+  getWrappedPeriodBounds,
+  isWrappedUnlocked,
+  type WrappedCardDTO,
+  type WrappedSessionInput,
+  type WrappedVerifiedSemester,
+} from './wrappedEngine.js';
+
+export interface WrappedPeriodDTO {
+  id: string;
+  studentId: string;
+  studentName: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  academicYear: string | null;
+  semesterName: string | null;
+  unlocked: boolean;
+  daysUntilUnlock: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WrappedReportDTO {
+  period: WrappedPeriodDTO;
+  timezone: string;
+  unlocked: boolean;
+  isPreview: boolean;
+  hasAnyData: boolean;
+  cards: WrappedCardDTO[];
+}
+
+function toDateKey(value: Date | string): string {
+  if (typeof value === 'string') return value.slice(0, 10);
+  const y = value.getUTCFullYear();
+  const m = String(value.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(value.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+interface PeriodRow {
+  id: string;
+  student_id: string;
+  student_name: string;
+  label: string;
+  start_date: Date | string;
+  end_date: Date | string;
+  academic_year: string | null;
+  semester_name: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+function mapPeriodRow(row: PeriodRow, nowMs: number): WrappedPeriodDTO {
+  const startDate = toDateKey(row.start_date);
+  const endDate = toDateKey(row.end_date);
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    studentName: row.student_name,
+    label: row.label,
+    startDate,
+    endDate,
+    academicYear: row.academic_year,
+    semesterName: row.semester_name,
+    unlocked: isWrappedUnlocked(endDate, nowMs),
+    daysUntilUnlock: getDaysUntilUnlock(endDate, nowMs),
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+export async function listWrappedPeriodsForStudent(
+  pool: pg.Pool,
+  studentId: string,
+  nowMs: number = Date.now(),
+): Promise<WrappedPeriodDTO[]> {
+  const res = await pool.query<PeriodRow>(
+    `SELECT p.id, p.student_id, u.display_name AS student_name, p.label,
+            p.start_date, p.end_date, p.academic_year, p.semester_name,
+            p.created_at, p.updated_at
+     FROM semester_wrapped_periods p
+     JOIN users u ON u.id = p.student_id
+     WHERE p.student_id = $1
+     ORDER BY p.end_date DESC, p.start_date DESC`,
+    [studentId],
+  );
+  return res.rows.map((r) => mapPeriodRow(r, nowMs));
+}
+
+export async function getWrappedPeriodById(
+  pool: pg.Pool,
+  periodId: string,
+  nowMs: number = Date.now(),
+): Promise<WrappedPeriodDTO | null> {
+  const res = await pool.query<PeriodRow>(
+    `SELECT p.id, p.student_id, u.display_name AS student_name, p.label,
+            p.start_date, p.end_date, p.academic_year, p.semester_name,
+            p.created_at, p.updated_at
+     FROM semester_wrapped_periods p
+     JOIN users u ON u.id = p.student_id
+     WHERE p.id = $1`,
+    [periodId],
+  );
+  if (res.rows.length === 0) return null;
+  return mapPeriodRow(res.rows[0], nowMs);
+}
+
+export async function createWrappedPeriod(
+  pool: pg.Pool,
+  input: {
+    studentId: string;
+    label: string;
+    startDate: string;
+    endDate: string;
+    academicYear?: string | null;
+    semesterName?: string | null;
+    createdBy: string;
+  },
+  nowMs: number = Date.now(),
+): Promise<WrappedPeriodDTO> {
+  // Validate date range using Africa/Douala bounds helper
+  getWrappedPeriodBounds(input.startDate, input.endDate);
+
+  const id = crypto.randomUUID();
+  await pool.query(
+    `INSERT INTO semester_wrapped_periods (
+       id, student_id, label, start_date, end_date, academic_year, semester_name, created_by
+     ) VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8)`,
+    [
+      id,
+      input.studentId,
+      input.label.trim(),
+      input.startDate,
+      input.endDate,
+      input.academicYear?.trim() || null,
+      input.semesterName?.trim() || null,
+      input.createdBy,
+    ],
+  );
+  return (await getWrappedPeriodById(pool, id, nowMs))!;
+}
+
+export async function updateWrappedPeriod(
+  pool: pg.Pool,
+  periodId: string,
+  patch: {
+    label?: string;
+    startDate?: string;
+    endDate?: string;
+    academicYear?: string | null;
+    semesterName?: string | null;
+  },
+  nowMs: number = Date.now(),
+): Promise<WrappedPeriodDTO | null> {
+  const existing = await getWrappedPeriodById(pool, periodId, nowMs);
+  if (!existing) return null;
+
+  const nextStart = patch.startDate ?? existing.startDate;
+  const nextEnd = patch.endDate ?? existing.endDate;
+  getWrappedPeriodBounds(nextStart, nextEnd);
+
+  await pool.query(
+    `UPDATE semester_wrapped_periods
+     SET label = $2,
+         start_date = $3::date,
+         end_date = $4::date,
+         academic_year = $5,
+         semester_name = $6,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [
+      periodId,
+      (patch.label ?? existing.label).trim(),
+      nextStart,
+      nextEnd,
+      patch.academicYear !== undefined ? patch.academicYear?.trim() || null : existing.academicYear,
+      patch.semesterName !== undefined ? patch.semesterName?.trim() || null : existing.semesterName,
+    ],
+  );
+  return getWrappedPeriodById(pool, periodId, nowMs);
+}
+
+export async function deleteWrappedPeriod(pool: pg.Pool, periodId: string): Promise<boolean> {
+  const res = await pool.query(`DELETE FROM semester_wrapped_periods WHERE id = $1`, [periodId]);
+  return (res.rowCount ?? 0) > 0;
+}
+
+interface SessionDbRow {
+  id: string;
+  student_id: string;
+  course_code: string;
+  course_name: string;
+  credit_value: string;
+  source: 'result' | 'custom';
+  status: 'running' | 'paused' | 'completed';
+  started_at: Date;
+  last_resumed_at: Date | null;
+  accumulated_seconds: number;
+  last_checkin_at: Date | null;
+  checkin_prompted_at: Date | null;
+  pause_reason: 'manual' | 'checkin_timeout' | null;
+  ended_at: Date | null;
+  end_reason: 'manual' | 'auto_3h' | null;
+  duration_seconds: number;
+}
+
+interface SegmentDbRow {
+  session_id: string;
+  started_at: Date;
+  ended_at: Date | null;
+}
+
+function toWrappedSessionInput(
+  row: SessionDbRow,
+  nowMs: number,
+  rawSegments?: SegmentDbRow[],
+): WrappedSessionInput {
+  const state: FocusSessionStateInput = {
+    id: row.id,
+    studentId: row.student_id,
+    courseCode: row.course_code,
+    courseName: row.course_name,
+    creditValue: Number(row.credit_value),
+    source: row.source,
+    status: row.status,
+    startedAtMs: row.started_at.getTime(),
+    lastResumedAtMs: row.last_resumed_at ? row.last_resumed_at.getTime() : null,
+    accumulatedSeconds: row.accumulated_seconds,
+    lastCheckinAtMs: row.last_checkin_at ? row.last_checkin_at.getTime() : null,
+    checkinPromptedAtMs: row.checkin_prompted_at ? row.checkin_prompted_at.getTime() : null,
+    pauseReason: row.pause_reason,
+    endedAtMs: row.ended_at ? row.ended_at.getTime() : null,
+    endReason: row.end_reason,
+    durationSeconds: row.duration_seconds,
+  };
+  const rec = reconcileTimerState(state, nowMs);
+  const openCapMs =
+    rec.status === 'running'
+      ? nowMs
+      : (rec.endedAtMs ?? rec.pausedAtMs ?? (row.last_resumed_at ? row.last_resumed_at.getTime() : nowMs));
+
+  const segments =
+    rawSegments && rawSegments.length > 0
+      ? rawSegments
+          .map((seg) => ({
+            startedAtMs: seg.started_at.getTime(),
+            endedAtMs: seg.ended_at ? seg.ended_at.getTime() : openCapMs,
+          }))
+          .filter((seg) => seg.endedAtMs > seg.startedAtMs)
+      : undefined;
+
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    courseCode: row.course_code,
+    courseName: row.course_name,
+    startedAtMs: row.started_at.getTime(),
+    endedAtMs: rec.endedAtMs,
+    countedSeconds: rec.liveElapsedSeconds,
+    segments,
+  };
+}
+
+function mapSemesterToWrapped(
+  sem: SemesterGpaSummary,
+  rep: ScaleGpaReport,
+): WrappedVerifiedSemester {
+  return {
+    resultId: sem.resultId,
+    academicYear: sem.academicYear,
+    semester: sem.semester,
+    label: sem.label,
+    scaleName: rep.scale.name,
+    maxGpa: rep.maxGpa,
+    gpa: sem.gpa,
+    creditsEarned: sem.creditsEarned,
+    verifiedAtMs: null,
+    courses: sem.courses.map((c) => ({
+      courseCode: c.courseCode,
+      courseName: c.courseName,
+      grade: c.grade,
+      gradePoint: c.gradePoint,
+      mark: c.mark,
+      creditValue: c.creditValue,
+      earnsCredit: c.earnsCredit,
+    })),
+  };
+}
+
+function pickMatchedSemester(
+  reports: ScaleGpaReport[],
+  period: WrappedPeriodDTO,
+  verifiedAtByResultId: Map<string, number>,
+): {
+  matchedSemester: WrappedVerifiedSemester | null;
+  previousSemester: WrappedVerifiedSemester | null;
+  priorCourseAttempts: Array<{
+    courseCode: string;
+    courseName: string;
+    semesterLabel: string;
+    grade: string;
+    gradePoint: number | null;
+    mark: number | null;
+  }>;
+  passedResitCount: number;
+} {
+  let passedResitCount = 0;
+  const passedCodes = new Set<string>();
+  for (const rep of reports) {
+    for (const r of rep.resits) {
+      if (r.effectiveStatus === 'passed') passedCodes.add(r.courseCode);
+    }
+  }
+  passedResitCount = passedCodes.size;
+
+  const targetYear = period.academicYear?.trim().toLowerCase() ?? '';
+  const targetSem = period.semesterName?.trim().toLowerCase() ?? '';
+  const bounds = getWrappedPeriodBounds(period.startDate, period.endDate);
+  // Allow results verified up to 60 days after semester end date
+  const verifiedEndMs = bounds.endMs + 60 * 24 * 60 * 60 * 1000;
+
+  // 1. Exact match by academicYear + semesterName if admin specified them
+  if (targetYear && targetSem) {
+    for (const rep of reports) {
+      const idx = rep.semesters.findIndex(
+        (s) =>
+          s.academicYear.trim().toLowerCase() === targetYear &&
+          s.semester.trim().toLowerCase() === targetSem,
+      );
+      if (idx >= 0) {
+        const matched = mapSemesterToWrapped(rep.semesters[idx], rep);
+        const prev = idx > 0 ? mapSemesterToWrapped(rep.semesters[idx - 1], rep) : null;
+        const priorAttempts = rep.semesters.slice(0, idx).flatMap((sem) =>
+          sem.courses.map((c) => ({
+            courseCode: c.courseCode,
+            courseName: c.courseName,
+            semesterLabel: sem.label,
+            grade: c.grade,
+            gradePoint: c.gradePoint,
+            mark: c.mark,
+          })),
+        );
+        return { matchedSemester: matched, previousSemester: prev, priorCourseAttempts: priorAttempts, passedResitCount };
+      }
+    }
+  }
+
+  // 2. Otherwise match verified semester whose verified_at falls within [startDate, endDate + 60d]
+  let bestMatch: {
+    rep: ScaleGpaReport;
+    idx: number;
+    verifiedAtMs: number;
+  } | null = null;
+
+  for (const rep of reports) {
+    for (let idx = 0; idx < rep.semesters.length; idx += 1) {
+      const sem = rep.semesters[idx];
+      const vMs = verifiedAtByResultId.get(sem.resultId);
+      if (vMs === undefined) continue;
+      if (vMs >= bounds.startMs && vMs <= verifiedEndMs) {
+        if (!bestMatch || vMs > bestMatch.verifiedAtMs) {
+          bestMatch = { rep, idx, verifiedAtMs: vMs };
+        }
+      }
+    }
+  }
+
+  if (bestMatch) {
+    const matched = mapSemesterToWrapped(bestMatch.rep.semesters[bestMatch.idx], bestMatch.rep);
+    matched.verifiedAtMs = bestMatch.verifiedAtMs;
+    const prev =
+      bestMatch.idx > 0
+        ? mapSemesterToWrapped(bestMatch.rep.semesters[bestMatch.idx - 1], bestMatch.rep)
+        : null;
+    const priorAttempts = bestMatch.rep.semesters.slice(0, bestMatch.idx).flatMap((sem) =>
+      sem.courses.map((c) => ({
+        courseCode: c.courseCode,
+        courseName: c.courseName,
+        semesterLabel: sem.label,
+        grade: c.grade,
+        gradePoint: c.gradePoint,
+        mark: c.mark,
+      })),
+    );
+    return { matchedSemester: matched, previousSemester: prev, priorCourseAttempts: priorAttempts, passedResitCount };
+  }
+
+  return {
+    matchedSemester: null,
+    previousSemester: null,
+    priorCourseAttempts: [],
+    passedResitCount,
+  };
+}
+
+export async function getWrappedReportForPeriod(
+  pool: pg.Pool,
+  period: WrappedPeriodDTO,
+  options: { allowEarlyPreview: boolean; nowMs?: number },
+): Promise<WrappedReportDTO> {
+  const nowMs = options.nowMs ?? Date.now();
+  const unlocked = isWrappedUnlocked(period.endDate, nowMs);
+
+  // Strictly block early access for non-admins (server returns empty cards)
+  if (!unlocked && !options.allowEarlyPreview) {
+    return {
+      period: { ...period, unlocked: false, daysUntilUnlock: getDaysUntilUnlock(period.endDate, nowMs) },
+      timezone: FOCUS_TIMEZONE,
+      unlocked: false,
+      isPreview: false,
+      hasAnyData: false,
+      cards: [],
+    };
+  }
+
+  await reconcileRunningSessions(pool, undefined, nowMs);
+  const bounds = getWrappedPeriodBounds(period.startDate, period.endDate);
+
+  const [sessionsRes, segmentsRes, goalRes, championsRes, gpaReport, verifiedDatesRes] =
+    await Promise.all([
+      pool.query<SessionDbRow>(
+        `SELECT s.id, s.student_id, s.course_code, s.course_name, s.credit_value, s.source, s.status,
+                s.started_at, s.last_resumed_at, s.accumulated_seconds, s.last_checkin_at,
+                s.checkin_prompted_at, s.pause_reason, s.ended_at, s.end_reason, s.duration_seconds
+         FROM focus_sessions s
+         JOIN users u ON u.id = s.student_id
+         WHERE s.deleted_at IS NULL
+           AND u.role = 'student'
+           AND u.is_active = TRUE
+           AND s.started_at < $2
+           AND COALESCE(s.ended_at, NOW()) >= $1`,
+        [new Date(bounds.startMs), new Date(bounds.endMs)],
+      ),
+      pool.query<SegmentDbRow>(
+        `SELECT seg.session_id, seg.started_at, seg.ended_at
+         FROM focus_session_segments seg
+         JOIN focus_sessions s ON s.id = seg.session_id
+         WHERE s.deleted_at IS NULL
+           AND seg.started_at < $2
+           AND COALESCE(seg.ended_at, NOW()) >= $1
+         ORDER BY seg.started_at ASC`,
+        [new Date(bounds.startMs), new Date(bounds.endMs)],
+      ),
+      pool.query<{ weekly_target_minutes: number }>(
+        `SELECT weekly_target_minutes FROM focus_goals WHERE student_id = $1`,
+        [period.studentId],
+      ),
+      pool.query<{ week_label: string; total_score: string; winner_student_ids: string[] }>(
+        `SELECT week_label, total_score, winner_student_ids
+         FROM league_weekly_champions
+         WHERE week_start <= $2 AND week_end >= $1
+         ORDER BY week_start ASC`,
+        [period.startDate, period.endDate],
+      ),
+      getStudentGpaReport(pool, period.studentId).catch(() => null),
+      pool.query<{ id: string; verified_at: Date | null }>(
+        `SELECT id, verified_at
+         FROM academic_results
+         WHERE student_id = $1 AND deleted_at IS NULL AND status = 'verified'`,
+        [period.studentId],
+      ),
+    ]);
+
+  const segmentsBySession = new Map<string, SegmentDbRow[]>();
+  for (const seg of segmentsRes.rows) {
+    const list = segmentsBySession.get(seg.session_id) ?? [];
+    list.push(seg);
+    segmentsBySession.set(seg.session_id, list);
+  }
+
+  const allFamilySessions: WrappedSessionInput[] = sessionsRes.rows.map((row) =>
+    toWrappedSessionInput(row, nowMs, segmentsBySession.get(row.id)),
+  );
+  const studentSessions = allFamilySessions.filter((s) => s.studentId === period.studentId);
+
+  const crownsWon = championsRes.rows
+    .filter((c) => Array.isArray(c.winner_student_ids) && c.winner_student_ids.includes(period.studentId))
+    .map((c) => ({ weekLabel: c.week_label, totalScore: Number(c.total_score) }));
+
+  const verifiedAtByResultId = new Map<string, number>();
+  for (const row of verifiedDatesRes.rows) {
+    if (row.verified_at) {
+      verifiedAtByResultId.set(row.id, row.verified_at.getTime());
+    }
+  }
+
+  const gpaMatches = gpaReport
+    ? pickMatchedSemester(gpaReport.reports, period, verifiedAtByResultId)
+    : { matchedSemester: null, previousSemester: null, priorCourseAttempts: [], passedResitCount: 0 };
+
+  const weeklyTargetMinutes = goalRes.rows[0]?.weekly_target_minutes ?? 600;
+
+  const built = buildSemesterWrappedCards({
+    studentId: period.studentId,
+    studentName: period.studentName,
+    periodLabel: period.label,
+    startDate: period.startDate,
+    endDate: period.endDate,
+    studentSessions,
+    allFamilySessions,
+    weeklyTargetMinutes,
+    crownsWon,
+    matchedSemester: gpaMatches.matchedSemester,
+    previousSemester: gpaMatches.previousSemester,
+    priorCourseAttempts: gpaMatches.priorCourseAttempts,
+    passedResitCount: gpaMatches.passedResitCount,
+  });
+
+  return {
+    period: {
+      ...period,
+      unlocked,
+      daysUntilUnlock: getDaysUntilUnlock(period.endDate, nowMs),
+    },
+    timezone: FOCUS_TIMEZONE,
+    unlocked,
+    isPreview: !unlocked && options.allowEarlyPreview,
+    hasAnyData: built.hasAnyData,
+    cards: built.cards,
+  };
+}
+
+export function getTodayDoualaDateKey(nowMs: number = Date.now()): string {
+  return formatDoualaDateKey(nowMs);
+}

@@ -18,6 +18,7 @@ import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
 import { createToolsRouter } from './routes/tools.routes.js';
 import { createToolSandboxRouter } from './routes/toolSandbox.routes.js';
+import { createWrappedRouter } from './routes/wrapped.routes.js';
 import type { StorageHandle } from './modules/results/storage.js';
 
 export interface CreateAppOptions {
@@ -96,6 +97,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/planner', createPlannerRouter(options.pool, requireAuth));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
+  app.use('/api/wrapped', createWrappedRouter(options.pool, requireAuth));
   // Cookie-less signed-URL server for hostile sandboxed tools (outside /api, no cookies)
   app.use(
     '/sandbox/t',
