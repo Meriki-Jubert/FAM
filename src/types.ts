@@ -509,7 +509,12 @@ export interface StudentFocusReport {
   deletedSessionCount: number;
 }
 
-export type LeagueBadgeId = 'night_owl' | 'seven_day_fire' | 'comeback_kid' | 'target_crusher';
+export type LeagueBadgeId =
+  | 'night_owl'
+  | 'early_bird'
+  | 'seven_day_fire'
+  | 'comeback_kid'
+  | 'target_crusher';
 
 export interface LeagueBadgeDTO {
   id: LeagueBadgeId;

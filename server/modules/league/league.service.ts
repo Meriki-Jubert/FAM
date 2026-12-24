@@ -19,6 +19,7 @@ import {
   type LeagueBadgeDTO,
   type LeagueBoardEntry,
   type LeagueSessionInput,
+  type LeagueSessionSegmentInput,
 } from './leagueEngine.js';
 
 export interface FamilyGoalDTO {
@@ -108,7 +109,17 @@ interface SessionDbRow {
   duration_seconds: number;
 }
 
-function sessionRowToLeagueInput(row: SessionDbRow, nowMs: number): LeagueSessionInput {
+interface SegmentDbRow {
+  session_id: string;
+  started_at: Date;
+  ended_at: Date | null;
+}
+
+function sessionRowToLeagueInput(
+  row: SessionDbRow,
+  nowMs: number,
+  rawSegments?: SegmentDbRow[],
+): LeagueSessionInput {
   const input: FocusSessionStateInput = {
     id: row.id,
     studentId: row.student_id,
@@ -128,11 +139,25 @@ function sessionRowToLeagueInput(row: SessionDbRow, nowMs: number): LeagueSessio
     durationSeconds: row.duration_seconds,
   };
   const rec = reconcileTimerState(input, nowMs);
+  const openCapMs =
+    rec.status === 'running'
+      ? nowMs
+      : (rec.endedAtMs ?? rec.pausedAtMs ?? (row.last_resumed_at ? row.last_resumed_at.getTime() : nowMs));
+
+  const segments: LeagueSessionSegmentInput[] | undefined =
+    rawSegments && rawSegments.length > 0
+      ? rawSegments.map((seg) => ({
+          startedAtMs: seg.started_at.getTime(),
+          endedAtMs: seg.ended_at ? seg.ended_at.getTime() : openCapMs,
+        }))
+      : undefined;
+
   return {
     studentId: row.student_id,
     startedAtMs: row.started_at.getTime(),
     endedAtMs: rec.endedAtMs,
     countedSeconds: rec.liveElapsedSeconds,
+    segments,
   };
 }
 
@@ -337,7 +362,7 @@ export async function getFamilyLeague(
   const weekStart = weekBounds.label.slice(0, 10);
   const weekEnd = getWeekEndKeyForStartKey(weekStart);
 
-  const [studentsRes, sessionsRes, goalsRes, familyGoalRaw, pastRes] = await Promise.all([
+  const [studentsRes, sessionsRes, segmentsRes, goalsRes, familyGoalRaw, pastRes] = await Promise.all([
     pool.query<StudentRow>(
       `SELECT id, username, display_name
        FROM users
@@ -350,6 +375,13 @@ export async function getFamilyLeague(
               checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
        FROM focus_sessions
        WHERE deleted_at IS NULL`,
+    ),
+    pool.query<SegmentDbRow>(
+      `SELECT seg.session_id, seg.started_at, seg.ended_at
+       FROM focus_session_segments seg
+       JOIN focus_sessions s ON s.id = seg.session_id
+       WHERE s.deleted_at IS NULL
+       ORDER BY seg.started_at ASC`,
     ),
     pool.query<{ student_id: string; weekly_target_minutes: number }>(
       `SELECT student_id, weekly_target_minutes FROM focus_goals`,
@@ -378,9 +410,16 @@ export async function getFamilyLeague(
     goalsRes.rows.map((g) => [g.student_id, g.weekly_target_minutes]),
   );
 
+  const segmentsBySession = new Map<string, SegmentDbRow[]>();
+  for (const seg of segmentsRes.rows) {
+    const list = segmentsBySession.get(seg.session_id) ?? [];
+    list.push(seg);
+    segmentsBySession.set(seg.session_id, list);
+  }
+
   const sessionsByStudent = new Map<string, LeagueSessionInput[]>();
   for (const row of sessionsRes.rows) {
-    const li = sessionRowToLeagueInput(row, nowMs);
+    const li = sessionRowToLeagueInput(row, nowMs, segmentsBySession.get(row.id));
     const list = sessionsByStudent.get(row.student_id) ?? [];
     list.push(li);
     sessionsByStudent.set(row.student_id, list);
@@ -477,6 +516,8 @@ export async function getFamilyLeague(
       sessions: stuSessions,
       weekStartMs: weekBounds.startMs,
       weekEndMs: weekBounds.endMs,
+      weekStartKey: weekStart,
+      nowMs,
       longestStreak: streak.longestStreak,
       currentStreak: streak.currentStreak,
       passedResitCount,

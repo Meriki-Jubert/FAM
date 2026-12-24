@@ -165,6 +165,43 @@ function toSessionDTO(row: FocusSessionRow, nowMs: number): FocusSessionDTO {
   };
 }
 
+async function openFocusSegment(
+  pool: pg.Pool,
+  sessionId: string,
+  studentId: string,
+  startedAt: Date,
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO focus_session_segments (id, session_id, student_id, started_at, ended_at, end_reason)
+     VALUES ($1, $2, $3, $4, NULL, NULL)`,
+    [crypto.randomUUID(), sessionId, studentId, startedAt],
+  );
+}
+
+async function closeOpenFocusSegment(
+  pool: pg.Pool,
+  sessionId: string,
+  studentId: string,
+  fallbackStartedAt: Date | null,
+  endedAt: Date,
+  endReason: 'manual_pause' | 'manual_stop' | 'checkin_timeout' | 'auto_3h',
+): Promise<void> {
+  const upd = await pool.query(
+    `UPDATE focus_session_segments
+     SET ended_at = GREATEST(started_at, $1),
+         end_reason = $2
+     WHERE session_id = $3 AND ended_at IS NULL`,
+    [endedAt, endReason, sessionId],
+  );
+  if ((upd.rowCount ?? 0) === 0 && fallbackStartedAt && endedAt.getTime() >= fallbackStartedAt.getTime()) {
+    await pool.query(
+      `INSERT INTO focus_session_segments (id, session_id, student_id, started_at, ended_at, end_reason)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [crypto.randomUUID(), sessionId, studentId, fallbackStartedAt, endedAt, endReason],
+    );
+  }
+}
+
 /**
  * Reconciles running sessions (either for one student or all students in the background sweep).
  * Persists auto-pause (unanswered 45-min check-in after 5 min) and auto-stop (3h cap).
@@ -224,6 +261,16 @@ export async function reconcileRunningSessions(
     if ((updateRes.rowCount ?? 0) > 0) {
       updatedCount += 1;
       if (rec.event === 'auto_3h') {
+        if (rec.endedAtMs !== null) {
+          await closeOpenFocusSegment(
+            pool,
+            row.id,
+            row.student_id,
+            row.last_resumed_at,
+            new Date(rec.endedAtMs),
+            'auto_3h',
+          );
+        }
         await recordAuditEvent(pool, {
           actorUserId: null,
           targetUserId: row.student_id,
@@ -237,6 +284,16 @@ export async function reconcileRunningSessions(
           },
         });
       } else if (rec.event === 'checkin_timeout') {
+        if (rec.pausedAtMs !== null) {
+          await closeOpenFocusSegment(
+            pool,
+            row.id,
+            row.student_id,
+            row.last_resumed_at,
+            new Date(rec.pausedAtMs),
+            'checkin_timeout',
+          );
+        }
         await recordAuditEvent(pool, {
           actorUserId: null,
           targetUserId: row.student_id,
@@ -669,6 +726,7 @@ export async function startFocusSession(
                checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds`,
     [id, studentId, code, input.courseName.trim(), input.creditValue, input.source, nowDate],
   );
+  await openFocusSegment(pool, id, studentId, nowDate);
   return toSessionDTO(res.rows[0], nowMs);
 }
 
@@ -734,6 +792,14 @@ export async function pauseFocusSession(
       studentId,
     ],
   );
+  await closeOpenFocusSegment(
+    pool,
+    sessionId,
+    studentId,
+    row.last_resumed_at,
+    new Date(banked.endedAtMs),
+    isCapped ? 'auto_3h' : 'manual_pause',
+  );
   return {
     session: toSessionDTO(updateRes.rows[0], nowMs),
     autoEvent: isCapped ? 'auto_3h' : null,
@@ -771,6 +837,9 @@ export async function resumeFocusSession(
                checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds`,
     [nowDate, sessionId, studentId],
   );
+  if (updateRes.rows[0]) {
+    await openFocusSegment(pool, sessionId, studentId, nowDate);
+  }
   return toSessionDTO(updateRes.rows[0], nowMs);
 }
 
@@ -842,6 +911,16 @@ export async function stopFocusSession(
       studentId,
     ],
   );
+  if (row.status === 'running') {
+    await closeOpenFocusSegment(
+      pool,
+      sessionId,
+      studentId,
+      row.last_resumed_at,
+      new Date(banked.endedAtMs),
+      banked.cappedBy3h ? 'auto_3h' : 'manual_stop',
+    );
+  }
   return {
     session: toSessionDTO(updateRes.rows[0], nowMs),
     autoStopped: banked.cappedBy3h,

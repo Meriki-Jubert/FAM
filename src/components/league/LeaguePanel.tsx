@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Sunrise,
   Target,
   TrendingUp,
   Trophy,
@@ -74,6 +75,7 @@ const BOARD_META: Array<{
 
 function badgeIcon(id: LeagueBadgeId) {
   if (id === 'night_owl') return Moon;
+  if (id === 'early_bird') return Sunrise;
   if (id === 'seven_day_fire') return Flame;
   if (id === 'comeback_kid') return Award;
   return Target;
@@ -592,6 +594,7 @@ export function LeaguePanel({ currentUser }: LeaguePanelProps) {
                         return (
                           <div
                             key={b.id}
+                            title={b.description}
                             className={`rounded-xl border px-3 py-2.5 ${
                               b.earned
                                 ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'

@@ -12,13 +12,28 @@ export const STREAK_MIN_DAILY_MINUTES = 20;
 export const STREAK_MIN_DAILY_SECONDS = STREAK_MIN_DAILY_MINUTES * 60;
 export const MAX_FREEZES_PER_WEEK = 1;
 
-export type LeagueBadgeId = 'night_owl' | 'seven_day_fire' | 'comeback_kid' | 'target_crusher';
+export const BADGE_WINDOW_MIN_MINUTES = 20;
+export const BADGE_WINDOW_MIN_SECONDS = BADGE_WINDOW_MIN_MINUTES * 60;
+
+export type LeagueBadgeId =
+  | 'night_owl'
+  | 'early_bird'
+  | 'seven_day_fire'
+  | 'comeback_kid'
+  | 'target_crusher';
+
+export interface LeagueSessionSegmentInput {
+  startedAtMs: number;
+  endedAtMs: number | null;
+}
 
 export interface LeagueSessionInput {
   studentId: string;
   startedAtMs: number;
   endedAtMs: number | null;
   countedSeconds: number;
+  /** Exact non-paused active intervals. When omitted (legacy rows), falls back to startedAtMs..endedAtMs. */
+  segments?: LeagueSessionSegmentInput[];
 }
 
 export interface LeagueBadgeDTO {
@@ -281,41 +296,173 @@ export function computeOverlapWithDoualaHourWindow(
   return Math.floor(totalMs / 1000);
 }
 
-/**
- * Night Owl badge rule:
- * - Counts ONLY study time between 20:00 and 23:00 (8pm-11pm) Africa/Douala.
- * - Disqualified if any study occurred between 00:00 and 05:00 (midnight-5am) Africa/Douala
- *   in the evaluated week.
- */
-export function evaluateNightOwl(
-  sessions: LeagueSessionInput[],
-  weekStartMs: number,
-  weekEndMs: number,
-): { earned: boolean; eveningMinutes: number; lateNightMinutes: number } {
-  let eveningSeconds = 0;
-  let lateNightSeconds = 0;
+function overlapSecondsExact(
+  rangeStartMs: number,
+  rangeEndMs: number,
+  windowStartMs: number,
+  windowEndMs: number,
+): number {
+  const s = Math.max(rangeStartMs, windowStartMs);
+  const e = Math.min(rangeEndMs, windowEndMs);
+  return e > s ? (e - s) / 1000 : 0;
+}
 
+function resolveActiveIntervals(
+  sessions: LeagueSessionInput[],
+  fallbackNowMs?: number,
+): Array<{ startMs: number; endMs: number }> {
+  const intervals: Array<{ startMs: number; endMs: number }> = [];
   for (const s of sessions) {
+    if (s.segments && s.segments.length > 0) {
+      for (const seg of s.segments) {
+        const startMs = seg.startedAtMs;
+        const endMs = seg.endedAtMs ?? s.endedAtMs ?? fallbackNowMs ?? startMs;
+        if (endMs > startMs) {
+          intervals.push({ startMs, endMs });
+        }
+      }
+      continue;
+    }
+
     if (s.countedSeconds <= 0) continue;
     const rawStart = s.startedAtMs;
     const rawEnd = Math.min(
       s.endedAtMs !== null ? s.endedAtMs : rawStart + s.countedSeconds * 1000,
       rawStart + s.countedSeconds * 1000,
     );
-    const startMs = Math.max(rawStart, weekStartMs);
-    const endMs = Math.min(rawEnd, weekEndMs);
-    if (endMs <= startMs) continue;
+    if (rawEnd > rawStart) {
+      intervals.push({ startMs: rawStart, endMs: rawEnd });
+    }
+  }
+  return intervals;
+}
 
-    eveningSeconds += computeOverlapWithDoualaHourWindow(startMs, endMs, 20, 23);
-    lateNightSeconds += computeOverlapWithDoualaHourWindow(startMs, endMs, 0, 5);
+export interface NightOwlResult {
+  earned: boolean;
+  bestEveningMinutes: number;
+  bestEveningDate: string | null;
+  qualifyingEveningCount: number;
+}
+
+export interface EarlyBirdResult {
+  earned: boolean;
+  bestMorningMinutes: number;
+  bestMorningDate: string | null;
+  qualifyingMorningCount: number;
+  blockedDate: string | null;
+  blockedPastMidnightMinutes: number;
+  blockedMorningMinutes: number;
+}
+
+/**
+ * Night Owl badge rule:
+ * - Window is 20:00 (8pm) to 02:00 (2am) Africa/Douala, crossing midnight.
+ * - Attributed to the evening date E when the window started: [E 20:00, E+1 02:00).
+ * - Requires 20+ focus minutes inside that evening's window (paused time excluded).
+ * - No midnight–5am disqualification.
+ */
+export function evaluateNightOwl(
+  sessions: LeagueSessionInput[],
+  weekStartKey: string,
+  nowMs?: number,
+): NightOwlResult {
+  const intervals = resolveActiveIntervals(sessions, nowMs);
+  const weekDays = listDateKeysInWeek(weekStartKey);
+
+  let bestEveningSeconds = 0;
+  let bestEveningDate: string | null = null;
+  let qualifyingEveningCount = 0;
+
+  for (const dateKey of weekDays) {
+    const midnightMs = parseDateKeyToUtcMidnightMs(dateKey);
+    const windowStartMs = midnightMs + 20 * 60 * 60 * 1000;
+    const windowEndMs = midnightMs + 26 * 60 * 60 * 1000; // Next day 02:00 WAT
+
+    let sec = 0;
+    for (const iv of intervals) {
+      sec += overlapSecondsExact(iv.startMs, iv.endMs, windowStartMs, windowEndMs);
+    }
+
+    if (sec >= BADGE_WINDOW_MIN_SECONDS) {
+      qualifyingEveningCount += 1;
+    }
+    if (sec > bestEveningSeconds) {
+      bestEveningSeconds = sec;
+      bestEveningDate = dateKey;
+    }
   }
 
-  const eveningMinutes = Math.floor(eveningSeconds / 60);
-  const lateNightMinutes = Math.floor(lateNightSeconds / 60);
   return {
-    earned: eveningSeconds >= 60 && lateNightSeconds === 0,
-    eveningMinutes,
-    lateNightMinutes,
+    earned: qualifyingEveningCount > 0,
+    bestEveningMinutes: Math.floor(bestEveningSeconds / 60),
+    bestEveningDate,
+    qualifyingEveningCount,
+  };
+}
+
+/**
+ * Early Bird badge rule:
+ * - Window is 04:00 (4am) to 08:00 (8am) Africa/Douala.
+ * - Requires 20+ focus minutes inside that morning's window (paused time excluded).
+ * - Minimum-sleep rule: disqualified for morning M if ANY active focus time occurred
+ *   past midnight that night ([M 00:00, M 04:00) Africa/Douala).
+ */
+export function evaluateEarlyBird(
+  sessions: LeagueSessionInput[],
+  weekStartKey: string,
+  nowMs?: number,
+): EarlyBirdResult {
+  const intervals = resolveActiveIntervals(sessions, nowMs);
+  const weekDays = listDateKeysInWeek(weekStartKey);
+
+  let bestMorningSeconds = 0;
+  let bestMorningDate: string | null = null;
+  let qualifyingMorningCount = 0;
+
+  let blockedDate: string | null = null;
+  let blockedMorningSeconds = 0;
+  let blockedPastMidnightSeconds = 0;
+
+  for (const dateKey of weekDays) {
+    const midnightMs = parseDateKeyToUtcMidnightMs(dateKey);
+    const pastMidnightStartMs = midnightMs;
+    const pastMidnightEndMs = midnightMs + 4 * 60 * 60 * 1000; // [00:00, 04:00)
+    const morningStartMs = pastMidnightEndMs;
+    const morningEndMs = midnightMs + 8 * 60 * 60 * 1000; // [04:00, 08:00)
+
+    let morningSec = 0;
+    let pastMidnightSec = 0;
+    for (const iv of intervals) {
+      morningSec += overlapSecondsExact(iv.startMs, iv.endMs, morningStartMs, morningEndMs);
+      pastMidnightSec += overlapSecondsExact(iv.startMs, iv.endMs, pastMidnightStartMs, pastMidnightEndMs);
+    }
+
+    if (pastMidnightSec > 0) {
+      if (morningSec > blockedMorningSeconds) {
+        blockedMorningSeconds = morningSec;
+        blockedPastMidnightSeconds = pastMidnightSec;
+        blockedDate = dateKey;
+      }
+      continue;
+    }
+
+    if (morningSec >= BADGE_WINDOW_MIN_SECONDS) {
+      qualifyingMorningCount += 1;
+    }
+    if (morningSec > bestMorningSeconds) {
+      bestMorningSeconds = morningSec;
+      bestMorningDate = dateKey;
+    }
+  }
+
+  return {
+    earned: qualifyingMorningCount > 0,
+    bestMorningMinutes: Math.floor(bestMorningSeconds / 60),
+    bestMorningDate,
+    qualifyingMorningCount,
+    blockedDate,
+    blockedPastMidnightMinutes: Math.ceil(blockedPastMidnightSeconds / 60),
+    blockedMorningMinutes: Math.floor(blockedMorningSeconds / 60),
   };
 }
 
@@ -323,12 +470,16 @@ export function evaluateStudentBadges(input: {
   sessions: LeagueSessionInput[];
   weekStartMs: number;
   weekEndMs: number;
+  weekStartKey?: string;
+  nowMs?: number;
   longestStreak: number;
   currentStreak: number;
   passedResitCount: number;
   goalPercent: number;
 }): LeagueBadgeDTO[] {
-  const nightOwl = evaluateNightOwl(input.sessions, input.weekStartMs, input.weekEndMs);
+  const weekStartKey = input.weekStartKey ?? getWeekStartKeyForUtcMs(input.weekStartMs);
+  const nightOwl = evaluateNightOwl(input.sessions, weekStartKey, input.nowMs);
+  const earlyBird = evaluateEarlyBird(input.sessions, weekStartKey, input.nowMs);
   const bestStreak = Math.max(input.longestStreak, input.currentStreak);
   const fireEarned = bestStreak >= 7;
   const comebackEarned = input.passedResitCount > 0;
@@ -338,15 +489,26 @@ export function evaluateStudentBadges(input: {
     {
       id: 'night_owl',
       label: 'Night Owl',
-      description: 'Study between 8pm and 11pm (never midnight–5am) this week.',
+      description: '20+ focus min between 8pm and 2am (counted as the evening it started; pauses excluded).',
       earned: nightOwl.earned,
       earnedDetail: nightOwl.earned
-        ? `${nightOwl.eveningMinutes} min studied 8–11pm`
-        : nightOwl.lateNightMinutes > 0
-          ? `Blocked: ${nightOwl.lateNightMinutes} min after midnight`
-          : nightOwl.eveningMinutes > 0
-            ? `${nightOwl.eveningMinutes} min 8–11pm`
-            : 'No 8–11pm session yet',
+        ? `${nightOwl.bestEveningMinutes} min studied 8pm–2am (${nightOwl.bestEveningDate})`
+        : nightOwl.bestEveningMinutes > 0
+          ? `Best: ${nightOwl.bestEveningMinutes}/${BADGE_WINDOW_MIN_MINUTES} min 8pm–2am`
+          : 'No 8pm–2am session yet',
+    },
+    {
+      id: 'early_bird',
+      label: 'Early Bird',
+      description: '20+ focus min between 4am and 8am with no study past midnight that night (pauses excluded).',
+      earned: earlyBird.earned,
+      earnedDetail: earlyBird.earned
+        ? `${earlyBird.bestMorningMinutes} min studied 4–8am (${earlyBird.bestMorningDate})`
+        : earlyBird.blockedDate && earlyBird.blockedMorningMinutes > 0
+          ? `Blocked (${earlyBird.blockedDate}): studied ${earlyBird.blockedPastMidnightMinutes} min past midnight`
+          : earlyBird.bestMorningMinutes > 0
+            ? `Best: ${earlyBird.bestMorningMinutes}/${BADGE_WINDOW_MIN_MINUTES} min 4–8am`
+            : 'No 4–8am session yet',
     },
     {
       id: 'seven_day_fire',
@@ -369,9 +531,7 @@ export function evaluateStudentBadges(input: {
       label: 'Target Crusher',
       description: 'Hit 100% or more of your weekly study goal.',
       earned: targetEarned,
-      earnedDetail: targetEarned
-        ? `${round1(input.goalPercent)}% of weekly goal`
-        : `${round1(input.goalPercent)}% of weekly goal`,
+      earnedDetail: `${round1(input.goalPercent)}% of weekly goal`,
     },
   ];
 }

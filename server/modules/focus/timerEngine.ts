@@ -41,6 +41,8 @@ export interface ReconciledSessionResult {
   pauseReason: FocusPauseReason;
   endedAtMs: number | null;
   endReason: FocusEndReason;
+  /** Exact timestamp when a running segment was auto-paused (e.g. promptAtMs on checkin_timeout). */
+  pausedAtMs: number | null;
   /** Seconds counted right now (for live UI display & reports). */
   liveElapsedSeconds: number;
   /** Timestamp when running session would hit 3h cap (if running). */
@@ -79,6 +81,7 @@ export function reconcileTimerState(
       pauseReason: session.pauseReason,
       endedAtMs: session.endedAtMs,
       endReason: session.endReason,
+      pausedAtMs: null,
       liveElapsedSeconds: session.status === 'completed' ? session.durationSeconds : baseAccumulated,
       capAtMs: null,
       nextCheckinAtMs: null,
@@ -110,6 +113,7 @@ export function reconcileTimerState(
       pauseReason: null,
       endedAtMs: capAtMs,
       endReason: 'auto_3h',
+      pausedAtMs: null,
       liveElapsedSeconds: MAX_SESSION_SECONDS,
       capAtMs: null,
       nextCheckinAtMs: null,
@@ -134,6 +138,7 @@ export function reconcileTimerState(
       pauseReason: 'checkin_timeout',
       endedAtMs: null,
       endReason: null,
+      pausedAtMs: promptAtMs,
       liveElapsedSeconds: nextAccumulated,
       capAtMs: null,
       nextCheckinAtMs: null,
@@ -156,6 +161,7 @@ export function reconcileTimerState(
       pauseReason: null,
       endedAtMs: capAtMs,
       endReason: 'auto_3h',
+      pausedAtMs: null,
       liveElapsedSeconds: MAX_SESSION_SECONDS,
       capAtMs: null,
       nextCheckinAtMs: null,
@@ -182,6 +188,7 @@ export function reconcileTimerState(
       pauseReason: null,
       endedAtMs: null,
       endReason: null,
+      pausedAtMs: null,
       liveElapsedSeconds,
       capAtMs,
       nextCheckinAtMs: promptAtMs,
@@ -203,6 +210,7 @@ export function reconcileTimerState(
     pauseReason: null,
     endedAtMs: null,
     endReason: null,
+    pausedAtMs: null,
     liveElapsedSeconds,
     capAtMs,
     nextCheckinAtMs: promptAtMs,

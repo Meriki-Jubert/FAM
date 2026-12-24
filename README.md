@@ -142,7 +142,7 @@ You should see a clear error stating FAMS requires `cert.pem` and `key.pem` and 
 
 ### 3. Unit Tests (no PostgreSQL required)
 
-Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts, Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), Phase 4 Focus Timer & credit×factor suggestions, and Phase 5 Family League (180 XP/day cap, streaks with 1/week auto-freeze, Night Owl 8–11pm vs midnight–5am rule, badges, tie-aware `1,1,3` ranking, and Weekly Champion maths):
+Covers bcrypt hashing, session token hashing, login rate limiting, strict TLS loading, CSRF origin checks, PDF content validation (magic header, trailer, structure, 10 MB limit, filename sanitization, SHA-256), storage path confinement, grading scale validation (`/20`, `/100`, letter grades), Phase 2.5 local `pdfjs-dist` table extraction across multiple fake PDF layouts, Phase 3 GPA math (including 34 credits / 54.5 grade points = 1.60), Phase 4 Focus Timer & credit×factor suggestions, and Phase 5 Family League (180 XP/day cap, streaks with 1/week auto-freeze, Night Owl 8pm–2am and Early Bird 4am–8am with 20+ focus min and pause exclusion, minimum-sleep rule, badges, tie-aware `1,1,3` ranking, and Weekly Champion maths):
 ```bash
 npm test
 ```
@@ -215,6 +215,7 @@ Verified behaviors:
 - `005_focus_timer.sql` (server-authoritative `focus_sessions` with partial unique index enforcing one active timer per student, `focus_courses` for current-semester custom courses, and `focus_goals` for daily/weekly targets in `Africa/Douala` with Monday-start weeks)
 - `006_focus_suggestion_settings.sql` (`max_weekly_study_hours` defaulting to `21`, and `focus_excluded_courses` for student course exclusions)
 - `007_family_league.sql` (`league_family_goal` for shared weekly hours + reward, and `league_weekly_champions` for permanent past weekly winners)
+- `008_focus_session_segments.sql` (`focus_session_segments` to record exact non-paused active intervals for Night Owl `8pm–2am` and Early Bird `4am–8am` badges)
 
 All existing users, family links, sessions, results, GPA settings, focus history, and audit logs are preserved.
 
