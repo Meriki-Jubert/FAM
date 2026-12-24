@@ -100,7 +100,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -597,6 +597,71 @@ if (!testDatabaseUrl) {
       });
       assert.equal(aiBlocked.status, 503);
       assert.equal(aiBlocked.json.code, 'AI_DISABLED');
+
+      // Phase 3 checks: UB /4.0 gradeEarnsCredit defaults, admin settings, /api/gpa RBAC, parent read-only on resits
+      const ubFull = (
+        scalesRes.json.scales as Array<{
+          id: string;
+          name: string;
+          gradeEarnsCredit?: Record<string, boolean>;
+        }>
+      ).find((s) => s.name === 'UB /4.0');
+      assert.equal(ubFull?.gradeEarnsCredit?.A, true);
+      assert.equal(ubFull?.gradeEarnsCredit?.C, true);
+      assert.equal(ubFull?.gradeEarnsCredit?.['D+'], false);
+      assert.equal(ubFull?.gradeEarnsCredit?.D, false);
+      assert.equal(ubFull?.gradeEarnsCredit?.F, false);
+
+      const defaultSettings = await api('/api/admin/settings', { cookie: adminCookie });
+      assert.equal(defaultSettings.status, 200);
+      assert.equal((defaultSettings.json.settings as { retakePolicy: string }).retakePolicy, 'all_attempts');
+
+      const updateSettings = await api('/api/admin/settings', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { retakePolicy: 'latest_attempt', weakCourseThreshold: 55 },
+      });
+      assert.equal(updateSettings.status, 200);
+      assert.equal((updateSettings.json.settings as { retakePolicy: string }).retakePolicy, 'latest_attempt');
+
+      // GPA RBAC
+      assert.equal((await api('/api/gpa')).status, 401);
+      assert.equal((await api(`/api/gpa?studentId=${p2OtherStudentId}`, { cookie: studentCookie })).status, 403);
+      assert.equal((await api(`/api/gpa?studentId=${p2OtherStudentId}`, { cookie: parentCookie })).status, 403);
+      assert.equal((await api(`/api/gpa?studentId=${p2StudentId}`, { cookie: parentCookie })).status, 200);
+      assert.equal((await api('/api/gpa', { cookie: studentCookie })).status, 200);
+
+      // Resit updates are student-only (parents and admins are read-only)
+      assert.equal(
+        (
+          await api('/api/gpa/resits/MTH101', {
+            method: 'PUT',
+            cookie: parentCookie,
+            body: { status: 'registered' },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await api('/api/gpa/resits/MTH101', {
+            method: 'PUT',
+            cookie: adminCookie,
+            body: { status: 'registered' },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await api('/api/gpa/resits/MTH101', {
+            method: 'PUT',
+            cookie: studentCookie,
+            body: { status: 'registered', note: 'Exam in July' },
+          })
+        ).status,
+        200,
+      );
     });
 
     it('rate limits repeated failed login attempts', async () => {

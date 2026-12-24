@@ -131,6 +131,7 @@ export interface GradingScale {
   maxScore: number | null;
   letterGrades: string[];
   gradePoints: Record<string, number>;
+  gradeEarnsCredit: Record<string, boolean>;
   description: string | null;
   createdAt: string;
   updatedAt: string;
@@ -146,6 +147,7 @@ export interface StudentScaleAssignment {
   maxScore: number | null;
   letterGrades: string[];
   gradePoints: Record<string, number>;
+  gradeEarnsCredit: Record<string, boolean>;
   assignedAt: string | null;
 }
 
@@ -228,4 +230,157 @@ export interface AcademicResultDetail extends AcademicResultSummary {
   grades: ResultGrade[];
   documents: ResultDocument[];
   flags: ExtractionFlag[];
+}
+
+export type RetakePolicy = 'all_attempts' | 'latest_attempt';
+export type ResitStatus = 'pending' | 'registered' | 'passed';
+
+export interface AppSettings {
+  retakePolicy: RetakePolicy;
+  weakCourseThreshold: number;
+  updatedAt: string | null;
+}
+
+export interface DiscrepancyWarning {
+  code: 'GPA_MISMATCH' | 'CREDITS_EARNED_MISMATCH';
+  resultId: string;
+  semesterLabel: string;
+  message: string;
+}
+
+export interface EvaluatedCourseAttempt {
+  resultId: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  semesterLabel: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  maxScore: number | null;
+  percentMark: number | null;
+  grade: string;
+  gradePoint: number | null;
+  qualityPoints: number | null;
+  earnsCredit: boolean;
+  isWeak: boolean;
+  weakReasons: string[];
+  orderKey: string;
+}
+
+export interface SemesterGpaSummary {
+  resultId: string;
+  institution: string;
+  academicYear: string;
+  semester: string;
+  label: string;
+  gpa: number | null;
+  cumulativeGpa: number | null;
+  totalGradePoints: number;
+  creditsAttempted: number;
+  creditsForGpa: number;
+  creditsEarned: number;
+  printedGpa: number | null;
+  printedGpaText: string | null;
+  printedCreditsEarned: number | null;
+  warnings: DiscrepancyWarning[];
+  courses: EvaluatedCourseAttempt[];
+}
+
+export interface WeakCourseItem {
+  courseCode: string;
+  courseName: string;
+  semesterLabel: string;
+  creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  maxScore: number | null;
+  percentMark: number | null;
+  grade: string;
+  gradePoint: number | null;
+  earnsCredit: boolean;
+  reasons: string[];
+}
+
+export interface ResitItem {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  lastSemesterLabel: string;
+  latestGrade: string;
+  latestMark: number | null;
+  latestCaMark: number | null;
+  latestExamMark: number | null;
+  attemptCount: number;
+  earnsCreditNow: boolean;
+  effectiveStatus: ResitStatus;
+  savedStatus: ResitStatus | null;
+  autoPassed: boolean;
+  note: string | null;
+  updatedAt: string | null;
+}
+
+export interface TargetGpaResult {
+  possible: boolean;
+  alreadyAchieved: boolean;
+  neededGpa: number | null;
+  neededQualityPoints: number | null;
+  maxGpa: number;
+  message: string;
+}
+
+export interface CourseMarkChartPoint {
+  courseCode: string;
+  courseName: string;
+  semesterLabel: string;
+  mark: number | null;
+  percentMark: number | null;
+  maxScore: number | null;
+  caMark: number | null;
+  examMark: number | null;
+  grade: string;
+  earnsCredit: boolean;
+  isWeak: boolean;
+}
+
+export interface GpaScaleConfig {
+  id: string | null;
+  name: string;
+  scaleType: GradingScaleType;
+  maxScore: number | null;
+  letterGrades: string[];
+  gradePoints: Record<string, number>;
+  gradeEarnsCredit: Record<string, boolean>;
+}
+
+export interface ScaleGpaReport {
+  scale: GpaScaleConfig;
+  maxGpa: number | null;
+  retakePolicy: RetakePolicy;
+  weakCourseThreshold: number;
+  cumulativeGpa: number | null;
+  totalGradePoints: number;
+  cumulativeCreditsAttempted: number;
+  cumulativeCreditsForGpa: number;
+  cumulativeCreditsEarned: number;
+  unmappedCourses: string[];
+  semesters: SemesterGpaSummary[];
+  courseMarks: CourseMarkChartPoint[];
+  weakCourses: WeakCourseItem[];
+  resits: ResitItem[];
+  warnings: DiscrepancyWarning[];
+}
+
+export interface StudentGpaReport {
+  studentId: string;
+  retakePolicy: RetakePolicy;
+  defaultWeakCourseThreshold: number;
+  weakCourseThreshold: number;
+  verifiedResultCount: number;
+  unverifiedResultCount: number;
+  reports: ScaleGpaReport[];
 }

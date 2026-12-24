@@ -1,7 +1,22 @@
-import { AlertCircle, Plus, Save } from 'lucide-react';
+import { AlertCircle, Plus, Save, SlidersHorizontal } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
-import type { GradingScale, GradingScaleType, StudentScaleAssignment } from '../../types';
+import type {
+  AppSettings,
+  GradingScale,
+  GradingScaleType,
+  RetakePolicy,
+  StudentScaleAssignment,
+} from '../../types';
+
+function defaultEarnsCredit(grade: string, existing: Record<string, boolean>): boolean {
+  const key = grade.trim().toUpperCase();
+  if (key in existing) return Boolean(existing[key]);
+  if (key === 'F' || key === 'D' || key === 'D+' || key === 'FAIL' || key === 'ABS') {
+    return false;
+  }
+  return true;
+}
 
 export function GradingScalesPanel() {
   const [scales, setScales] = useState<GradingScale[]>([]);
@@ -9,6 +24,15 @@ export function GradingScalesPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Academic & GPA Settings
+  const [retakePolicy, setRetakePolicy] = useState<RetakePolicy>('all_attempts');
+  const [weakThreshold, setWeakThreshold] = useState('50');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Per-scale earns-credit draft maps
+  const [creditDrafts, setCreditDrafts] = useState<Record<string, Record<string, boolean>>>({});
+  const [savingScaleId, setSavingScaleId] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [scaleType, setScaleType] = useState<GradingScaleType>('numeric');
@@ -24,12 +48,28 @@ export function GradingScalesPanel() {
     setLoading(true);
     setError(null);
     try {
-      const [scalesRes, assignRes] = await Promise.all([
+      const [scalesRes, assignRes, settingsRes] = await Promise.all([
         apiRequest<{ scales: GradingScale[] }>('/api/admin/grading-scales'),
         apiRequest<{ assignments: StudentScaleAssignment[] }>('/api/admin/student-scales'),
+        apiRequest<{ settings: AppSettings }>('/api/admin/settings'),
       ]);
       setScales(scalesRes.scales);
       setAssignments(assignRes.assignments);
+      setRetakePolicy(settingsRes.settings.retakePolicy);
+      setWeakThreshold(String(settingsRes.settings.weakCourseThreshold));
+
+      const drafts: Record<string, Record<string, boolean>> = {};
+      for (const s of scalesRes.scales) {
+        if (s.scaleType === 'letter') {
+          const map: Record<string, boolean> = {};
+          const keys = s.letterGrades.length > 0 ? s.letterGrades : Object.keys(s.gradePoints ?? {});
+          for (const g of keys) {
+            map[g.toUpperCase()] = defaultEarnsCredit(g, s.gradeEarnsCredit ?? {});
+          }
+          drafts[s.id] = map;
+        }
+      }
+      setCreditDrafts(drafts);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load grading scales.');
     } finally {
@@ -40,6 +80,75 @@ export function GradingScalesPanel() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const handleSaveSettings = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const threshold = Number(weakThreshold);
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
+      setError('Default weak course threshold must be between 0 and 100.');
+      return;
+    }
+    setSavingSettings(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ settings: AppSettings }>('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          retakePolicy,
+          weakCourseThreshold: threshold,
+        }),
+      });
+      setRetakePolicy(res.settings.retakePolicy);
+      setWeakThreshold(String(res.settings.weakCourseThreshold));
+      setFeedback('Saved academic & GPA settings.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save academic settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleToggleGradeCredit = (scaleId: string, grade: string) => {
+    const key = grade.toUpperCase();
+    setCreditDrafts((prev) => {
+      const current = prev[scaleId] ?? {};
+      return {
+        ...prev,
+        [scaleId]: {
+          ...current,
+          [key]: !current[key],
+        },
+      };
+    });
+  };
+
+  const handleSaveCreditRules = async (scale: GradingScale) => {
+    setSavingScaleId(scale.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const gradeEarnsCredit = creditDrafts[scale.id] ?? scale.gradeEarnsCredit ?? {};
+      await apiRequest<{ scale: GradingScale }>(`/api/admin/grading-scales/${scale.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: scale.name,
+          scaleType: scale.scaleType,
+          maxScore: scale.maxScore,
+          letterGrades: scale.letterGrades,
+          gradePoints: scale.gradePoints ?? {},
+          gradeEarnsCredit,
+          description: scale.description,
+        }),
+      });
+      setFeedback(`Updated credit-earning rules for "${scale.name}".`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update credit-earning rules.');
+    } finally {
+      setSavingScaleId(null);
+    }
+  };
 
   const handleCreateScale = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -55,20 +164,26 @@ export function GradingScalesPanel() {
               .filter(Boolean)
           : [];
       const gradePoints: Record<string, number> = {};
-      if (scaleType === 'letter' && gradePointsText.trim()) {
-        const entries = gradePointsText
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        for (const entry of entries) {
-          const [rawKey, rawVal] = entry.split('=').map((p) => p.trim());
-          const num = Number(rawVal);
-          if (!rawKey || !Number.isFinite(num) || num < 0 || num > 10) {
-            setError(`Invalid grade point entry "${entry}". Use format like A=4, B+=3.5, F=0.`);
-            setCreating(false);
-            return;
+      const gradeEarnsCredit: Record<string, boolean> = {};
+      if (scaleType === 'letter') {
+        if (gradePointsText.trim()) {
+          const entries = gradePointsText
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const entry of entries) {
+            const [rawKey, rawVal] = entry.split('=').map((p) => p.trim());
+            const num = Number(rawVal);
+            if (!rawKey || !Number.isFinite(num) || num < 0 || num > 10) {
+              setError(`Invalid grade point entry "${entry}". Use format like A=4, B+=3.5, F=0.`);
+              setCreating(false);
+              return;
+            }
+            gradePoints[rawKey.toUpperCase()] = num;
           }
-          gradePoints[rawKey.toUpperCase()] = num;
+        }
+        for (const g of letterGrades) {
+          gradeEarnsCredit[g.toUpperCase()] = defaultEarnsCredit(g, {});
         }
       }
       const res = await apiRequest<{ scale: GradingScale }>('/api/admin/grading-scales', {
@@ -79,6 +194,7 @@ export function GradingScalesPanel() {
           maxScore: scaleType === 'numeric' ? Number(maxScore) : null,
           letterGrades,
           gradePoints,
+          gradeEarnsCredit,
           description: description.trim() || null,
         }),
       });
@@ -120,10 +236,10 @@ export function GradingScalesPanel() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-          Grading Scales
+          Grading Scales &amp; GPA Settings
         </h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
-          Configure numeric or letter grading scales and assign one per student.
+          Configure numeric or letter grading scales, per-grade credit rules, retake policy, and student assignments.
         </p>
       </div>
 
@@ -145,6 +261,71 @@ export function GradingScalesPanel() {
           <span>{error}</span>
         </div>
       )}
+
+      {/* Academic & GPA Settings */}
+      <form
+        onSubmit={(e) => void handleSaveSettings(e)}
+        className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Academic &amp; GPA Policy
+          </h2>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="retake-policy"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Retake counting policy
+            </label>
+            <select
+              id="retake-policy"
+              value={retakePolicy}
+              onChange={(e) => setRetakePolicy(e.target.value as RetakePolicy)}
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value="all_attempts">All attempts (default)</option>
+              <option value="latest_attempt">Latest attempt only</option>
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Controls whether repeated courses include every attempt or only the most recent attempt in cumulative GPA.
+            </p>
+          </div>
+          <div>
+            <label
+              htmlFor="default-weak-threshold"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Default weak-course threshold (%)
+            </label>
+            <input
+              id="default-weak-threshold"
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              required
+              value={weakThreshold}
+              onChange={(e) => setWeakThreshold(e.target.value)}
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Courses failing to earn credit or scoring below this percentage appear under Weak Courses.
+            </p>
+          </div>
+        </div>
+        <button
+          type="submit"
+          disabled={savingSettings}
+          className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+        >
+          <Save className="h-4 w-4" aria-hidden="true" />
+          {savingSettings ? 'Saving...' : 'Save policy'}
+        </button>
+      </form>
 
       {/* Assign Scale per Student */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -313,39 +494,92 @@ export function GradingScalesPanel() {
         </button>
       </form>
 
-      {/* Existing Scales */}
+      {/* Existing Scales & Per-Grade Earns Credit Toggles */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="border-b border-slate-100 px-5 py-4 dark:border-slate-800">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
             Available Scales ({scales.length})
           </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Toggle which letter grades earn credit (for example, D+ on UB /4.0).
+          </p>
         </div>
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {scales.map((s) => (
-            <div key={s.id} className="px-5 py-3.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {s.name}
-                </span>
-                <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  {s.scaleType === 'numeric'
-                    ? `Numeric · 0–${s.maxScore}`
-                    : `Letter · ${s.letterGrades.join(', ')}`}
-                </span>
+          {scales.map((s) => {
+            const gradesList =
+              s.scaleType === 'letter'
+                ? s.letterGrades.length > 0
+                  ? s.letterGrades
+                  : Object.keys(s.gradePoints ?? {})
+                : [];
+            const draft = creditDrafts[s.id] ?? s.gradeEarnsCredit ?? {};
+
+            return (
+              <div key={s.id} className="space-y-3 px-5 py-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {s.name}
+                  </span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {s.scaleType === 'numeric'
+                      ? `Numeric · 0–${s.maxScore}`
+                      : `Letter · ${gradesList.join(', ')}`}
+                  </span>
+                </div>
+                {s.description && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{s.description}</p>
+                )}
+                {Object.keys(s.gradePoints ?? {}).length > 0 && (
+                  <p className="font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
+                    Points:{' '}
+                    {Object.entries(s.gradePoints)
+                      .map(([g, p]) => `${g}=${p}`)
+                      .join(', ')}
+                  </p>
+                )}
+                {s.scaleType === 'letter' && gradesList.length > 0 && (
+                  <div className="space-y-2.5 pt-1">
+                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Earns credit:
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {gradesList.map((grade) => {
+                        const key = grade.toUpperCase();
+                        const earns = Boolean(draft[key]);
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            aria-pressed={earns}
+                            onClick={() => handleToggleGradeCredit(s.id, key)}
+                            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 font-mono text-xs font-semibold transition-colors ${
+                              earns
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                : 'border-slate-300 bg-slate-50 text-slate-500 line-through dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400'
+                            }`}
+                          >
+                            {key}
+                            <span className="font-sans font-normal no-underline">
+                              {earns ? 'Credit' : 'No credit'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingScaleId === s.id}
+                      onClick={() => void handleSaveCreditRules(s)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 px-3.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                      {savingScaleId === s.id ? 'Saving...' : 'Save credit rules'}
+                    </button>
+                  </div>
+                )}
               </div>
-              {s.description && (
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{s.description}</p>
-              )}
-              {Object.keys(s.gradePoints ?? {}).length > 0 && (
-                <p className="mt-1 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
-                  Points:{' '}
-                  {Object.entries(s.gradePoints)
-                    .map(([g, p]) => `${g}=${p}`)
-                    .join(', ')}
-                </p>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
     </div>

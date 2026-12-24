@@ -55,6 +55,8 @@ const ACTION_LABELS: Record<string, string> = {
   'result.unverified': 'Returned to unverified',
   'result.auto_extracted': 'PDF auto-read (local)',
   'result.ai_extracted': 'PDF read (AI fallback)',
+  'admin.settings_updated': 'Academic settings updated',
+  'gpa.resit_status_updated': 'Resit status updated',
 };
 
 export function formatAuditAction(action: string): string {
@@ -93,6 +95,8 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'admin.grading_scale_created', label: 'Grading scale created' },
   { value: 'admin.grading_scale_updated', label: 'Grading scale updated' },
   { value: 'admin.grading_scale_assigned', label: 'Grading scale assigned' },
+  { value: 'admin.settings_updated', label: 'Academic settings updated' },
+  { value: 'gpa.resit_status_updated', label: 'Resit status updated' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

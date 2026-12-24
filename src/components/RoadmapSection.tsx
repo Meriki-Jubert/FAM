@@ -1,24 +1,17 @@
-import { Calculator, Clock, RefreshCw, Compass, Wrench, Sparkles } from 'lucide-react';
+import { Clock, RefreshCw, Compass, Wrench, Sparkles } from 'lucide-react';
 import type { UserRole } from '../types';
 
 interface RoadmapItem {
   phase: string;
   title: string;
   summary: string;
-  Icon: typeof Calculator;
+  Icon: typeof Clock;
   roles: UserRole[];
 }
 
 const ROADMAP_ITEMS: RoadmapItem[] = [
   {
-    phase: 'Phase 3',
-    title: 'GPA & Academic Analytics',
-    summary: 'Semester and cumulative GPA calculations, trend comparisons, and weakness detection from verified grades.',
-    Icon: Calculator,
-    roles: ['admin', 'parent', 'student'],
-  },
-  {
-    phase: 'Phase 3',
+    phase: 'Phase 3.5',
     title: 'Study Timer & Goals',
     summary: 'Focus session logging, daily and weekly study targets, course summaries, and streaks.',
     Icon: Clock,
@@ -71,7 +64,7 @@ export function RoadmapSection({ role }: RoadmapSectionProps) {
           Upcoming Modules
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Deferred beyond Phase 2 Results
+          Deferred beyond Phase 3 GPA
         </p>
       </div>
 

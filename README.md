@@ -1,8 +1,8 @@
-# Family Academic Management System (FAMS) — Phase 1, 2 & 2.5
+# Family Academic Management System (FAMS) — Phase 1, 2, 2.5 & 3
 
-Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), and an audit log.
+Self-hosted, LAN-only academic management system built as a two-container modular monolith (`app` + `database`). Serves the mobile-first React PWA and Express API directly over HTTPS with PostgreSQL-backed sessions, role-based access control, account lifecycle management, PDF result uploads with local positioned table auto-reading (`pdfjs-dist`), grade verification, grading scales (including `UB /4.0`), GPA analytics with bundled Recharts charts, weak-course detection, target GPA calculator, resit tracker, and an audit log.
 
-No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. Charts and study timer are deferred to later phases.
+No cloud services, Firebase, external CDNs, or reverse proxies are required. Optional Gemini AI PDF extraction fallback is disabled by default unless `GEMINI_API_KEY` is explicitly configured and always asks the user before sending any PDF. Study timer and later modules are deferred.
 
 ---
 
@@ -206,11 +206,12 @@ Verified behaviors:
 
 ---
 
-## Upgrading to Phase 2 & Phase 2.5
+## Upgrading to Phase 2, 2.5 & 3
 
-`001_initial_schema.sql` and `002_results_and_grading_scales.sql` are untouched. On container start, FAMS automatically applies:
+`001_initial_schema.sql`, `002_results_and_grading_scales.sql`, and `003_pdf_extraction_and_ub_scale.sql` are untouched. On container start, FAMS automatically applies:
 - `002_results_and_grading_scales.sql` (result PDFs, grades, verification, grading scales)
 - `003_pdf_extraction_and_ub_scale.sql` (extraction summary columns, `ca_mark`/`exam_mark`, `printed_gpa`/`credits_earned`, `grade_points`, and the seeded **`UB /4.0`** scale: `A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0`)
+- `004_gpa_and_resits.sql` (per-grade `grade_earns_credit` rules with `UB /4.0` defaulting to `F`, `D`, and `D+` not earning credit; `app_settings` for retake policy `'all_attempts'`/`'latest_attempt'` and weak-course threshold; and `resit_statuses` for tracking `pending` / `registered` / `passed`)
 
 All existing users, family links, sessions, results, and audit logs are preserved.
 

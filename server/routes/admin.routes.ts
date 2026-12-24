@@ -21,6 +21,7 @@ import {
   listStudentScaleAssignments,
   updateGradingScale,
 } from '../modules/results/gradingScales.service.js';
+import { getAppSettings, updateAppSettings } from '../modules/settings/settings.service.js';
 import {
   createParentStudentLink,
   createUser,
@@ -70,6 +71,7 @@ const gradingScaleSchema = z
     ),
     letterGrades: z.array(z.string().trim().min(1).max(12)).max(40).optional().default([]),
     gradePoints: z.record(z.string().trim().min(1).max(12), z.coerce.number().finite().min(0).max(10)).optional().default({}),
+    gradeEarnsCredit: z.record(z.string().trim().min(1).max(12), z.boolean()).optional().default({}),
     description: z.string().trim().max(240).optional().nullable(),
   })
   .superRefine((data, ctx) => {
@@ -91,6 +93,11 @@ const gradingScaleSchema = z
 
 const assignScaleSchema = z.object({
   gradingScaleId: z.string().uuid('Select a valid grading scale.'),
+});
+
+const appSettingsSchema = z.object({
+  retakePolicy: z.enum(['all_attempts', 'latest_attempt']).optional(),
+  weakCourseThreshold: z.coerce.number().finite().min(0).max(100).optional(),
 });
 
 function isPgUniqueViolation(err: unknown): boolean {
@@ -495,6 +502,37 @@ export function createAdminRouter(
     });
 
     res.status(200).json({ assignment, scale });
+  }));
+
+  router.get('/settings', asyncHandler(async (_req, res) => {
+    const settings = await getAppSettings(pool);
+    res.status(200).json({ settings });
+  }));
+
+  router.put('/settings', asyncHandler(async (req, res) => {
+    const parsed = appSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid settings payload.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const settings = await updateAppSettings(pool, parsed.data, req.auth!.user.id);
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      action: 'admin.settings_updated',
+      outcome: 'success',
+      details: {
+        retakePolicy: settings.retakePolicy,
+        weakCourseThreshold: settings.weakCourseThreshold,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    res.status(200).json({ settings });
   }));
 
   return router;
