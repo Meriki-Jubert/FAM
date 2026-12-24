@@ -102,7 +102,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -1132,6 +1132,139 @@ if (!testDatabaseUrl) {
       // Tampered signed URL rejected without cookies
       const badSandbox = await fetch(`${baseUrl}/sandbox/t/tampered.token/`);
       assert.equal(badSandbox.status, 401);
+
+      // Phase 8 checks: Adaptive Study Planner RBAC, private energy check-ins, accept starts Focus timer
+      assert.equal((await api('/api/planner')).status, 401);
+      assert.equal((await api(`/api/planner?studentId=${p2OtherStudentId}`, { cookie: studentCookie })).status, 403);
+      assert.equal((await api(`/api/planner?studentId=${p2OtherStudentId}`, { cookie: parentCookie })).status, 403);
+
+      // Student saves routine settings (with late bedtime so test runs reliably any time of day)
+      const savePlannerSettings = await api('/api/planner/settings', {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: {
+          usualLeaveTime: '07:30',
+          usualReturnTime: '09:00',
+          bedtime: '23:59',
+          fixedCommitments: [],
+          relaxationActivities: [{ label: 'Walk outside', durationMinutes: 20 }],
+        },
+      });
+      assert.equal(savePlannerSettings.status, 200);
+
+      // Student adds an upcoming exam
+      const examRes = await api('/api/planner/exams', {
+        method: 'POST',
+        cookie: studentCookie,
+        body: {
+          courseCode: 'CSC205',
+          courseName: 'Operating Systems',
+          kind: 'exam',
+          title: 'OS Midterm',
+          dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        },
+      });
+      assert.equal(examRes.status, 201);
+      const examId = (examRes.json.deadline as { id: string }).id;
+
+      // Student submits private energy check-in (also regenerates today's plan)
+      const checkinRes = await api('/api/planner/checkin', {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: {
+          isSchoolDay: false,
+          energy: 'low',
+          heavyDay: true,
+        },
+      });
+      assert.equal(checkinRes.status, 200);
+      assert.equal((checkinRes.json.checkin as { energy: string }).energy, 'low');
+
+      const generatedPlan = checkinRes.json.plan as {
+        items: Array<{ id: string; itemType: string; courseCode: string | null }>;
+      };
+      assert.ok(generatedPlan, 'Expected generated plan after check-in');
+
+      // Ensure no leftover active focus timer before testing Accept -> start focus timer
+      const focusBefore = await api('/api/focus', { cookie: studentCookie });
+      const activeBefore = (focusBefore.json.data as { activeSession: { id: string } | null }).activeSession;
+      if (activeBefore) {
+        await api(`/api/focus/sessions/${activeBefore.id}/stop`, { method: 'POST', cookie: studentCookie });
+      }
+
+      const studyItem = generatedPlan.items.find((i) => i.itemType === 'study' && i.courseCode);
+      if (studyItem) {
+        // Parent cannot accept student plan items
+        assert.equal(
+          (await api(`/api/planner/items/${studyItem.id}/accept`, { method: 'POST', cookie: parentCookie })).status,
+          403,
+        );
+        const acceptRes = await api(`/api/planner/items/${studyItem.id}/accept`, {
+          method: 'POST',
+          cookie: studentCookie,
+        });
+        assert.equal(acceptRes.status, 200);
+        const startedSession = acceptRes.json.session as { id: string; courseCode: string } | null;
+        assert.ok(startedSession, 'Expected accepting a study item to start a focus session');
+        assert.equal(startedSession.courseCode, studyItem.courseCode);
+        await api(`/api/focus/sessions/${startedSession.id}/stop`, { method: 'POST', cookie: studentCookie });
+      }
+
+      // Parent sees linked child's exams & adherence, NEVER energy check-ins or routine settings
+      const parentPlanner = await api(`/api/planner?studentId=${p2StudentId}`, { cookie: parentCookie });
+      assert.equal(parentPlanner.status, 200);
+      assert.equal(parentPlanner.json.studentView, null);
+      const pv = parentPlanner.json.parentView as Record<string, unknown>;
+      assert.ok(Array.isArray(pv.deadlines));
+      assert.ok((pv.deadlines as Array<{ id: string }>).some((d) => d.id === examId));
+      assert.ok(pv.adherence);
+      assert.equal('checkin' in pv, false);
+      assert.equal('energy' in pv, false);
+      assert.equal('heavyDay' in pv, false);
+      assert.equal('settings' in pv, false);
+
+      // Parent is strictly blocked from private check-in & all planner mutation routes
+      assert.equal((await api('/api/planner/checkin', { cookie: parentCookie })).status, 403);
+      assert.equal(
+        (await api('/api/planner/checkin', {
+          method: 'PUT',
+          cookie: parentCookie,
+          body: { isSchoolDay: true, energy: 'high', heavyDay: false },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/planner/settings', {
+          method: 'PUT',
+          cookie: parentCookie,
+          body: { usualLeaveTime: '07:00', usualReturnTime: '15:00', bedtime: '22:00' },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/planner/exams', {
+          method: 'POST',
+          cookie: parentCookie,
+          body: {
+            courseCode: 'MTH101',
+            courseName: 'Calculus',
+            kind: 'exam',
+            title: 'Blocked',
+            dueDate: '2026-12-30',
+          },
+        })).status,
+        403,
+      );
+
+      // Student dismisses an item if a second item exists, and can delete the exam
+      const anotherItem = generatedPlan.items.find((i) => i.id !== studyItem?.id);
+      if (anotherItem) {
+        assert.equal(
+          (await api(`/api/planner/items/${anotherItem.id}/dismiss`, { method: 'POST', cookie: studentCookie })).status,
+          200,
+        );
+      }
+      assert.equal((await api(`/api/planner/exams/${examId}`, { method: 'DELETE', cookie: studentCookie })).status, 200);
     });
 
     it('rate limits repeated failed login attempts', async () => {

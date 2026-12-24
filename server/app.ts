@@ -13,6 +13,7 @@ import { createGpaRouter } from './routes/gpa.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createLeagueRouter } from './routes/league.routes.js';
 import { createNotificationsRouter } from './routes/notifications.routes.js';
+import { createPlannerRouter } from './routes/planner.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
 import { createToolsRouter } from './routes/tools.routes.js';
@@ -93,6 +94,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
+  app.use('/api/planner', createPlannerRouter(options.pool, requireAuth));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
   // Cookie-less signed-URL server for hostile sandboxed tools (outside /api, no cookies)
   app.use(

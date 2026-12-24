@@ -780,3 +780,135 @@ export interface ToolLaunchResponse {
   canPersist: boolean;
 }
 
+export type PlannerEnergyLevel = 'low' | 'ok' | 'high';
+export type PlannerDeadlineKind = 'exam' | 'assignment';
+export type PlannerItemType = 'rest' | 'study' | 'break' | 'relax';
+export type PlannerItemStatus = 'pending' | 'accepted' | 'postponed' | 'dismissed' | 'completed';
+
+export interface PlannerFixedCommitment {
+  id: string;
+  label: string;
+  days: number[];
+  startTime: string;
+  endTime: string;
+}
+
+export interface PlannerRelaxationActivity {
+  id: string;
+  label: string;
+  durationMinutes: number;
+}
+
+export interface PlannerSettingsDTO {
+  usualLeaveTime: string;
+  usualReturnTime: string;
+  bedtime: string;
+  fixedCommitments: PlannerFixedCommitment[];
+  relaxationActivities: PlannerRelaxationActivity[];
+  updatedAt: string | null;
+}
+
+export interface PlannerCheckinDTO {
+  planDate: string;
+  isSchoolDay: boolean;
+  returnTime: string | null;
+  energy: PlannerEnergyLevel;
+  heavyDay: boolean;
+  updatedAt: string | null;
+}
+
+export interface PlannerDeadlineDTO {
+  id: string;
+  courseCode: string;
+  courseName: string;
+  kind: PlannerDeadlineKind;
+  title: string;
+  dueDate: string;
+  notes: string | null;
+  isCompleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlannerPlanItemDTO {
+  id: string;
+  planId: string;
+  sortOrder: number;
+  itemType: PlannerItemType;
+  subjectKey: string;
+  courseCode: string | null;
+  courseName: string | null;
+  creditValue: number | null;
+  title: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  priorityScore: number;
+  reason: string;
+  status: PlannerItemStatus;
+  focusSessionId: string | null;
+  respondedAt: string | null;
+}
+
+export interface PlannerDayPlanDTO {
+  id: string;
+  planDate: string;
+  isSchoolDay: boolean;
+  capMinutes: number;
+  plannedStudyMinutes: number;
+  summaryNote: string;
+  generatedAt: string;
+  items: PlannerPlanItemDTO[];
+}
+
+export interface PlannerSuppressedSuggestion {
+  subjectKey: string;
+  label: string;
+  itemType: PlannerItemType;
+  dismissedCount: number;
+  acceptedCount: number;
+}
+
+export interface PlannerAdherenceDay {
+  planDate: string;
+  plannedStudyBlocks: number;
+  acceptedBlocks: number;
+  completedBlocks: number;
+  postponedBlocks: number;
+  dismissedBlocks: number;
+  plannedStudyMinutes: number;
+  actualFocusMinutes: number;
+  followed: boolean;
+  followPercent: number;
+}
+
+export interface PlannerAdherenceSummary {
+  today: PlannerAdherenceDay | null;
+  recentDays: PlannerAdherenceDay[];
+  daysFollowedCount: number;
+  daysPlannedCount: number;
+}
+
+export interface StudentPlannerViewDTO {
+  studentId: string;
+  timezone: string;
+  todayDate: string;
+  defaultIsSchoolDay: boolean;
+  settings: PlannerSettingsDTO;
+  checkin: PlannerCheckinDTO | null;
+  deadlines: PlannerDeadlineDTO[];
+  plan: PlannerDayPlanDTO | null;
+  suppressed: PlannerSuppressedSuggestion[];
+  courses: Array<{ courseCode: string; courseName: string; creditValue: number }>;
+  adherence: PlannerAdherenceSummary;
+}
+
+export interface ParentPlannerViewDTO {
+  studentId: string;
+  timezone: string;
+  todayDate: string;
+  deadlines: PlannerDeadlineDTO[];
+  adherence: PlannerAdherenceSummary;
+}
+
+

@@ -1,4 +1,5 @@
 import {
+  CalendarClock,
   FileText,
   History,
   Home,
@@ -26,6 +27,7 @@ import { LeaguePanel } from './components/league/LeaguePanel';
 import { LoginView } from './components/LoginView';
 import { NotificationsMenu } from './components/NotificationsMenu';
 import { OfflineBanner } from './components/OfflineBanner';
+import { PlannerPanel } from './components/planner/PlannerPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ResultAuditLogPanel } from './components/results/ResultAuditLogPanel';
 import { ResultsPanel } from './components/results/ResultsPanel';
@@ -43,6 +45,7 @@ type AppTab =
   | 'gpa'
   | 'focus'
   | 'league'
+  | 'planner'
   | 'tools'
   | 'history'
   | 'scales'
@@ -199,6 +202,7 @@ export default function App() {
           { id: 'gpa', label: 'GPA', Icon: TrendingUp },
           { id: 'focus', label: 'Focus', Icon: Timer },
           { id: 'league', label: 'League', Icon: Trophy },
+          { id: 'planner', label: 'Planner', Icon: CalendarClock },
           { id: 'tools', label: 'Tools', Icon: Wrench },
           { id: 'scales', label: 'Scales', Icon: Scale },
           { id: 'users', label: 'Users', Icon: Users },
@@ -213,6 +217,7 @@ export default function App() {
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
             { id: 'focus', label: 'Focus', Icon: Timer },
             { id: 'league', label: 'League', Icon: Trophy },
+            { id: 'planner', label: 'Planner', Icon: CalendarClock },
             { id: 'tools', label: 'Tools', Icon: Wrench },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
@@ -223,6 +228,7 @@ export default function App() {
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
             { id: 'focus', label: 'Focus', Icon: Timer },
             { id: 'league', label: 'League', Icon: Trophy },
+            { id: 'planner', label: 'Planner', Icon: CalendarClock },
             { id: 'tools', label: 'Tools', Icon: Wrench },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
@@ -235,7 +241,7 @@ export default function App() {
             id: 'results',
             label: 'Study',
             Icon: FileText,
-            activeGroup: ['results', 'gpa', 'focus', 'league', 'tools', 'scales'],
+            activeGroup: ['results', 'gpa', 'focus', 'league', 'planner', 'tools', 'scales'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
@@ -245,7 +251,7 @@ export default function App() {
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa'] },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'tools'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'tools'] },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -253,7 +259,7 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'tools'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'tools'] },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -343,10 +349,11 @@ export default function App() {
                 activeTab === 'gpa' ||
                 activeTab === 'focus' ||
                 activeTab === 'league' ||
+                activeTab === 'planner' ||
                 activeTab === 'tools' ||
                 activeTab === 'scales') && (
                 <div
-                  className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:grid-cols-6 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:grid-cols-7 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                   role="tablist"
                   aria-label="Study and results sections"
                 >
@@ -405,6 +412,19 @@ export default function App() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={activeTab === 'planner'}
+                    onClick={() => setActiveTab('planner')}
+                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
+                      activeTab === 'planner'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Planner
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={activeTab === 'tools'}
                     onClick={() => setActiveTab('tools')}
                     className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
@@ -432,18 +452,21 @@ export default function App() {
               )}
 
             {(user.role === 'parent' || user.role === 'student') &&
-              (activeTab === 'focus' || activeTab === 'league' || activeTab === 'tools') && (
+              (activeTab === 'focus' ||
+                activeTab === 'league' ||
+                activeTab === 'planner' ||
+                activeTab === 'tools') && (
                 <div
-                  className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                   role="tablist"
-                  aria-label="Focus, League, and Tools"
+                  aria-label="Focus, League, Planner, and Tools"
                 >
                   <button
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'focus'}
                     onClick={() => setActiveTab('focus')}
-                    className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
                       activeTab === 'focus'
                         ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 dark:text-slate-400'
@@ -456,7 +479,7 @@ export default function App() {
                     role="tab"
                     aria-selected={activeTab === 'league'}
                     onClick={() => setActiveTab('league')}
-                    className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
                       activeTab === 'league'
                         ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 dark:text-slate-400'
@@ -467,9 +490,22 @@ export default function App() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={activeTab === 'planner'}
+                    onClick={() => setActiveTab('planner')}
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
+                      activeTab === 'planner'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Planner
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={activeTab === 'tools'}
                     onClick={() => setActiveTab('tools')}
-                    className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
                       activeTab === 'tools'
                         ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                         : 'text-slate-600 dark:text-slate-400'
@@ -567,6 +603,10 @@ export default function App() {
             {activeTab === 'focus' && <FocusPanel currentUser={user} />}
 
             {activeTab === 'league' && <LeaguePanel currentUser={user} />}
+
+            {activeTab === 'planner' && (
+              <PlannerPanel currentUser={user} onOpenFocus={() => setActiveTab('focus')} />
+            )}
 
             {activeTab === 'tools' && <ToolsPanel currentUser={user} />}
 
