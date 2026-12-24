@@ -1,0 +1,50 @@
+diff --git a/server/modules/tools/toolSigning.ts b/server/modules/tools/toolSigning.ts
+index 3f9ed03..ec54287 100644
+--- a/server/modules/tools/toolSigning.ts
++++ b/server/modules/tools/toolSigning.ts
+@@ -105,12 +105,12 @@ export function verifyToolLaunchToken(
+ 
+ /**
+  * Builds the strict Content-Security-Policy header for every sandboxed tool response.
+- * Includes `sandbox allow-scripts allow-downloads` (never allow-same-origin),
++ * Includes `sandbox allow-scripts allow-downloads allow-modals` (never allow-same-origin),
+  * scopes asset loads strictly to the signed path prefix, and blocks all network calls.
+  */
+ export function buildSandboxCspHeader(sandboxPrefixUrl: string): string {
+   return [
+-    'sandbox allow-scripts allow-downloads',
++    'sandbox allow-scripts allow-downloads allow-modals',
+     "default-src 'none'",
+     `script-src ${sandboxPrefixUrl} 'unsafe-inline' 'unsafe-eval'`,
+     `style-src ${sandboxPrefixUrl} 'unsafe-inline'`,
+diff --git a/server/routes/toolSandbox.routes.ts b/server/routes/toolSandbox.routes.ts
+index 32b8967..c4af65e 100644
+--- a/server/routes/toolSandbox.routes.ts
++++ b/server/routes/toolSandbox.routes.ts
+@@ -136,7 +136,12 @@ export function createToolSandboxRouter(
+   });
+ 
+   // Redirect bare /sandbox/t/:token (no trailing slash) to /sandbox/t/:token/ so relative assets resolve properly
+-  router.get('/:token', (req, res) => {
++  router.get('/:token', (req, res, next) => {
++    // Express also matches "/:token/" here; let that fall through or it redirects to itself
++    if (req.path.endsWith('/')) {
++      next();
++      return;
++    }
+     const token = String(req.params.token ?? '');
+     if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) {
+       res.status(400).type('text/plain').send('Invalid tool launch link.');
+diff --git a/src/components/tools/ToolPlayerModal.tsx b/src/components/tools/ToolPlayerModal.tsx
+index d6e64b1..192c9f9 100644
+--- a/src/components/tools/ToolPlayerModal.tsx
++++ b/src/components/tools/ToolPlayerModal.tsx
+@@ -438,7 +438,7 @@ export function ToolPlayerModal({
+           ref={iframeRef}
+           title={tool.name}
+           src={launch.launchUrl}
+-          sandbox="allow-scripts allow-downloads"
++          sandbox="allow-scripts allow-downloads allow-modals"
+           referrerPolicy="no-referrer"
+           allow=""
+           className="h-full w-full border-0 bg-white"
