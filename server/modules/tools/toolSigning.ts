@@ -105,12 +105,12 @@ export function verifyToolLaunchToken(
 
 /**
  * Builds the strict Content-Security-Policy header for every sandboxed tool response.
- * Includes `sandbox allow-scripts allow-downloads` (never allow-same-origin),
+ * Includes `sandbox allow-scripts allow-downloads allow-modals` (never allow-same-origin),
  * scopes asset loads strictly to the signed path prefix, and blocks all network calls.
  */
 export function buildSandboxCspHeader(sandboxPrefixUrl: string): string {
   return [
-    'sandbox allow-scripts allow-downloads',
+    'sandbox allow-scripts allow-downloads allow-modals',
     "default-src 'none'",
     `script-src ${sandboxPrefixUrl} 'unsafe-inline' 'unsafe-eval'`,
     `style-src ${sandboxPrefixUrl} 'unsafe-inline'`,

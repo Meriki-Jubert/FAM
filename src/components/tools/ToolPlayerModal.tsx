@@ -438,7 +438,7 @@ export function ToolPlayerModal({
           ref={iframeRef}
           title={tool.name}
           src={launch.launchUrl}
-          sandbox="allow-scripts allow-downloads"
+          sandbox="allow-scripts allow-downloads allow-modals"
           referrerPolicy="no-referrer"
           allow=""
           className="h-full w-full border-0 bg-white"

@@ -136,7 +136,12 @@ export function createToolSandboxRouter(
   });
 
   // Redirect bare /sandbox/t/:token (no trailing slash) to /sandbox/t/:token/ so relative assets resolve properly
-  router.get('/:token', (req, res) => {
+  router.get('/:token', (req, res, next) => {
+    // Express also matches "/:token/" here; let that fall through or it redirects to itself
+    if (req.path.endsWith('/')) {
+      next();
+      return;
+    }
     const token = String(req.params.token ?? '');
     if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) {
       res.status(400).type('text/plain').send('Invalid tool launch link.');
