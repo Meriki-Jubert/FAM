@@ -100,7 +100,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -757,6 +757,42 @@ if (!testDatabaseUrl) {
       const adminAudit = await api('/api/admin/audit-logs?action=focus.session_deleted&limit=20', { cookie: adminCookie });
       assert.equal(adminAudit.status, 200);
       assert.ok((adminAudit.json.items as Array<{ action: string }>).some((i) => i.action === 'focus.session_deleted'));
+
+      // Admin can change max weekly suggested hours; student can exclude/include courses (parents/admins blocked)
+      const capRes = await api('/api/admin/settings', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { maxWeeklyStudyHours: 18 },
+      });
+      assert.equal(capRes.status, 200);
+      assert.equal((capRes.json.settings as { maxWeeklyStudyHours: number }).maxWeeklyStudyHours, 18);
+
+      assert.equal(
+        (
+          await api('/api/focus/courses/SPT101/exclude', {
+            method: 'PUT',
+            cookie: parentCookie,
+            body: { excluded: true },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await api('/api/focus/courses/SPT101/exclude', {
+            method: 'PUT',
+            cookie: studentCookie,
+            body: { excluded: true },
+          })
+        ).status,
+        200,
+      );
+      const afterExclude = await api('/api/focus', { cookie: studentCookie });
+      assert.equal(afterExclude.status, 200);
+      assert.equal(
+        ((afterExclude.json.data as { suggestionSummary: { maxWeeklyHours: number } }).suggestionSummary).maxWeeklyHours,
+        18,
+      );
     });
 
     it('rate limits repeated failed login attempts', async () => {

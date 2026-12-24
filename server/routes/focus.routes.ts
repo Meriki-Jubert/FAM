@@ -16,6 +16,7 @@ import {
   getStudentLiveStatuses,
   pauseFocusSession,
   resumeFocusSession,
+  setFocusCourseExcluded,
   softDeleteFocusSession,
   startFocusSession,
   stopFocusSession,
@@ -52,6 +53,10 @@ const startSessionSchema = z.object({
 const goalsSchema = z.object({
   dailyTargetMinutes: z.coerce.number().int().min(10, 'Daily target must be at least 10 minutes.').max(720),
   weeklyTargetMinutes: z.coerce.number().int().min(30, 'Weekly target must be at least 30 minutes.').max(5040),
+});
+
+const excludeCourseSchema = z.object({
+  excluded: z.boolean(),
 });
 
 function isPgUniqueViolation(err: unknown): boolean {
@@ -157,6 +162,44 @@ export function createFocusRouter(
       userAgent: getUserAgent(req),
     });
     res.status(201).json({ course });
+  }));
+
+  // PUT /api/focus/courses/:courseCode/exclude — student excludes/includes a course from weekly suggestions
+  router.put('/courses/:courseCode/exclude', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const rawCode = String(req.params.courseCode ?? '').trim().toUpperCase();
+    if (!rawCode || rawCode.length > 32 || !/^[A-Z0-9._-]+$/.test(rawCode)) {
+      res.status(400).json({ error: 'Invalid course code.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const parsed = excludeCourseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid exclusion payload.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const result = await setFocusCourseExcluded(
+      pool,
+      req.auth!.user.id,
+      rawCode,
+      parsed.data.excluded,
+    );
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: req.auth!.user.id,
+      action: 'focus.course_exclusion_updated',
+      outcome: 'success',
+      details: {
+        courseCode: result.courseCode,
+        excluded: result.excluded,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+    res.status(200).json(result);
   }));
 
   // PUT /api/focus/goals — student updates daily and weekly targets (parents/admins read-only)

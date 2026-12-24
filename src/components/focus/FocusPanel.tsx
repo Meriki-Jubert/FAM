@@ -84,6 +84,7 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
   // Inline delete confirmation (no window.confirm)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [togglingExcludeCode, setTogglingExcludeCode] = useState<string | null>(null);
 
   const triggeredRefreshRef = useRef<string>('');
 
@@ -423,6 +424,28 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
       setError(err instanceof ApiError ? err.message : 'Could not delete session.');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleToggleExcludeCourse = async (courseCode: string, excluded: boolean) => {
+    setTogglingExcludeCode(courseCode);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/focus/courses/${encodeURIComponent(courseCode)}/exclude`, {
+        method: 'PUT',
+        body: JSON.stringify({ excluded }),
+      });
+      setFeedback(
+        excluded
+          ? `Excluded ${courseCode} from weekly study suggestions.`
+          : `Included ${courseCode} back in weekly study suggestions.`,
+      );
+      await loadFocus(undefined, true);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update course exclusion.');
+    } finally {
+      setTogglingExcludeCode(null);
     }
   };
 
@@ -1021,12 +1044,12 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
                   Hours per Course
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {data.report.weekLabel} · {data.timezone}
+                  Week: {data.report.weekLabel} · Month: {data.report.monthLabel} · {data.timezone}
                 </p>
               </div>
               {data.report.courses.length === 0 ? (
                 <p className="p-5 text-sm text-slate-500 dark:text-slate-400">
-                  No study sessions recorded this month yet.
+                  No study sessions recorded yet.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
@@ -1070,43 +1093,147 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
             {/* Suggested Weekly Hours per Course */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
               <div className="border-b border-slate-100 px-5 py-4 dark:border-slate-800">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Suggested Weekly Hours
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Simple rule: weaker grades and higher credits get more hours.
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Suggested Weekly Hours
+                  </h2>
+                  <span className="font-mono text-xs font-medium text-slate-600 tabular-nums dark:text-slate-300">
+                    Suggested: {data.suggestionSummary.totalSuggestedHours}h. Your target:{' '}
+                    {data.suggestionSummary.targetWeeklyHours}h
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Credits × grade factor (F=1.0, D/D+=0.75, C/C+=0.5, B &amp; above=0.25, ungraded=0.5) · Cap:{' '}
+                  {data.suggestionSummary.maxWeeklyHours}h/wk.
                 </p>
+
+                {data.suggestionSummary.belowTarget && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Your weekly target ({data.suggestionSummary.targetWeeklyHours}h) is{' '}
+                      {Math.round(
+                        (data.suggestionSummary.totalSuggestedHours -
+                          data.suggestionSummary.targetWeeklyHours) *
+                          100,
+                      ) / 100}
+                      h lower than the suggested {data.suggestionSummary.totalSuggestedHours}h.
+                    </span>
+                  </div>
+                )}
+
+                {data.suggestionSummary.wasCapped && (
+                  <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    Raw total was {data.suggestionSummary.rawTotalHours}h — capped at{' '}
+                    {data.suggestionSummary.maxWeeklyHours}h/wk (strong courses trimmed first, failed
+                    last).
+                  </p>
+                )}
               </div>
+
               {data.suggestions.length === 0 ? (
                 <p className="p-5 text-sm text-slate-500 dark:text-slate-400">
                   Add a course or verify results to see suggested weekly study hours.
                 </p>
               ) : (
-                <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
-                  {data.suggestions.map((s) => (
-                    <div key={s.courseCode} className="px-5 py-3.5">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          <span className="font-mono">{s.courseCode}</span> · {s.courseName}
-                        </p>
-                        <span
-                          className={`shrink-0 font-mono text-sm font-bold tabular-nums ${
-                            s.isWeak
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-[#0F2942] dark:text-blue-400'
-                          }`}
-                        >
-                          {s.suggestedHours}h / wk
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                        {s.reason}
-                      </p>
-                      <p className="mt-1 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                        Logged this week: {s.currentWeekHours.toFixed(1)}h
-                      </p>
-                    </div>
-                  ))}
+                <div className="max-h-96 overflow-y-auto">
+                  {(() => {
+                    const includedList = data.suggestions.filter((s) => !s.excluded);
+                    const excludedList = data.suggestions.filter((s) => s.excluded);
+                    return (
+                      <>
+                        {includedList.length === 0 ? (
+                          <p className="p-5 text-sm text-slate-500 dark:text-slate-400">
+                            All courses are currently excluded from suggestions.
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {includedList.map((s) => (
+                              <div key={s.courseCode} className="px-5 py-3.5">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <p className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    <span className="font-mono">{s.courseCode}</span> · {s.courseName}
+                                  </p>
+                                  <span
+                                    className={`shrink-0 font-mono text-sm font-bold tabular-nums ${
+                                      s.isWeak
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : 'text-[#0F2942] dark:text-blue-400'
+                                    }`}
+                                  >
+                                    {s.suggestedHours}h / wk
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                                  {s.reason}
+                                </p>
+                                <div className="mt-1.5 flex items-center justify-between gap-2">
+                                  <p className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                                    Logged this week: {s.currentWeekHours.toFixed(1)}h
+                                  </p>
+                                  {isStudent && (
+                                    <button
+                                      type="button"
+                                      disabled={togglingExcludeCode === s.courseCode}
+                                      onClick={() =>
+                                        void handleToggleExcludeCourse(s.courseCode, true)
+                                      }
+                                      className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    >
+                                      {togglingExcludeCode === s.courseCode
+                                        ? 'Saving...'
+                                        : 'Exclude'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {excludedList.length > 0 && (
+                          <div className="border-t border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/40">
+                            <p className="px-5 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              Excluded courses ({excludedList.length})
+                            </p>
+                            <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
+                              {excludedList.map((s) => (
+                                <div
+                                  key={s.courseCode}
+                                  className="flex items-center justify-between gap-3 px-5 py-2.5"
+                                >
+                                  <p className="min-w-0 truncate text-xs text-slate-500 line-through dark:text-slate-400">
+                                    <span className="font-mono">{s.courseCode}</span> · {s.courseName}
+                                  </p>
+                                  {isStudent ? (
+                                    <button
+                                      type="button"
+                                      disabled={togglingExcludeCode === s.courseCode}
+                                      onClick={() =>
+                                        void handleToggleExcludeCourse(s.courseCode, false)
+                                      }
+                                      className="shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                                    >
+                                      {togglingExcludeCode === s.courseCode
+                                        ? 'Saving...'
+                                        : 'Include'}
+                                    </button>
+                                  ) : (
+                                    <span className="shrink-0 text-[11px] text-slate-400">
+                                      Excluded
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </section>

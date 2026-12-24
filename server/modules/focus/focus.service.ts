@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { recordAuditEvent } from '../audit/audit.service.js';
 import { doesGradeEarnCredit, normalizeEarnsCreditMap, resolveGradePoint } from '../gpa/gpaEngine.js';
 import { normalizeGradePointMap } from '../results/flags.js';
+import { getAppSettings } from '../settings/settings.service.js';
 import { FOCUS_TIMEZONE, getCurrentSemesterLabel } from './doualaTime.js';
 import {
   aggregateFocusReports,
@@ -17,6 +18,7 @@ import {
   type FocusPeriodTotals,
   type FocusSessionStateInput,
   type FocusSessionStatus,
+  type FocusSuggestionSummary,
 } from './timerEngine.js';
 
 export interface FocusCourseOption {
@@ -29,6 +31,7 @@ export interface FocusCourseOption {
   mark: number | null;
   percentMark: number | null;
   earnsCredit: boolean | null;
+  excluded: boolean;
 }
 
 export interface FocusGoals {
@@ -87,6 +90,7 @@ export interface StudentFocusReport {
   courses: FocusCourseOption[];
   report: FocusPeriodTotals;
   suggestions: CourseStudySuggestion[];
+  suggestionSummary: FocusSuggestionSummary;
   recentSessions: FocusSessionDTO[];
   deletedSessionCount: number;
 }
@@ -332,14 +336,39 @@ export async function addCustomFocusCourse(
     mark: null,
     percentMark: null,
     earnsCredit: null,
+    excluded: false,
   };
+}
+
+export async function setFocusCourseExcluded(
+  pool: pg.Pool,
+  studentId: string,
+  courseCode: string,
+  excluded: boolean,
+): Promise<{ courseCode: string; excluded: boolean }> {
+  const code = courseCode.trim().toUpperCase();
+  if (excluded) {
+    await pool.query(
+      `INSERT INTO focus_excluded_courses (student_id, course_code)
+       VALUES ($1, $2)
+       ON CONFLICT (student_id, course_code) DO NOTHING`,
+      [studentId, code],
+    );
+  } else {
+    await pool.query(
+      `DELETE FROM focus_excluded_courses
+       WHERE student_id = $1 AND course_code = $2`,
+      [studentId, code],
+    );
+  }
+  return { courseCode: code, excluded };
 }
 
 export async function listFocusCoursesForStudent(
   pool: pg.Pool,
   studentId: string,
 ): Promise<FocusCourseOption[]> {
-  const [resultGradesRes, customCoursesRes] = await Promise.all([
+  const [resultGradesRes, customCoursesRes, excludedRes] = await Promise.all([
     pool.query<{
       course_code: string;
       course_name: string;
@@ -394,7 +423,15 @@ export async function listFocusCoursesForStudent(
        ORDER BY course_code ASC`,
       [studentId],
     ),
+    pool.query<{ course_code: string }>(
+      `SELECT course_code
+       FROM focus_excluded_courses
+       WHERE student_id = $1`,
+      [studentId],
+    ),
   ]);
+
+  const excludedCodes = new Set(excludedRes.rows.map((r) => r.course_code.trim().toUpperCase()));
 
   const map = new Map<string, FocusCourseOption>();
   // Latest grade entry wins per course code
@@ -430,6 +467,7 @@ export async function listFocusCoursesForStudent(
       mark,
       percentMark,
       earnsCredit,
+      excluded: excludedCodes.has(code),
     });
   }
 
@@ -446,6 +484,7 @@ export async function listFocusCoursesForStudent(
         mark: null,
         percentMark: null,
         earnsCredit: null,
+        excluded: excludedCodes.has(code),
       });
     }
   }
@@ -515,7 +554,7 @@ export async function getStudentFocusReport(
 ): Promise<StudentFocusReport> {
   await reconcileRunningSessions(pool, studentId, nowMs);
 
-  const [goals, courses, sessionsRes, deletedRes] = await Promise.all([
+  const [goals, courses, sessionsRes, deletedRes, appSettings] = await Promise.all([
     getFocusGoals(pool, studentId),
     listFocusCoursesForStudent(pool, studentId),
     pool.query<FocusSessionRow>(
@@ -534,6 +573,7 @@ export async function getStudentFocusReport(
        WHERE student_id = $1 AND deleted_at IS NOT NULL`,
       [studentId],
     ),
+    getAppSettings(pool),
   ]);
 
   const dtos = sessionsRes.rows.map((r) => toSessionDTO(r, nowMs));
@@ -571,7 +611,7 @@ export async function getStudentFocusReport(
   );
 
   const weekByCode = new Map(report.courses.map((c) => [c.courseCode, c.weekSeconds]));
-  const suggestions = computeSuggestedWeeklyHours(
+  const { suggestions, summary: suggestionSummary } = computeSuggestedWeeklyHours(
     courses.map((c) => ({
       courseCode: c.courseCode,
       courseName: c.courseName,
@@ -580,8 +620,10 @@ export async function getStudentFocusReport(
       percentMark: c.percentMark,
       earnsCredit: c.earnsCredit,
       currentWeekSeconds: weekByCode.get(c.courseCode) ?? 0,
+      excluded: c.excluded,
     })),
     goals.weeklyTargetMinutes,
+    appSettings.maxWeeklyStudyHours,
   );
 
   return {
@@ -594,6 +636,7 @@ export async function getStudentFocusReport(
     courses,
     report,
     suggestions,
+    suggestionSummary,
     recentSessions: dtos.slice(0, 30),
     deletedSessionCount: Number.parseInt(deletedRes.rows[0]?.count ?? '0', 10) || 0,
   };

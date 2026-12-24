@@ -98,6 +98,7 @@ const assignScaleSchema = z.object({
 const appSettingsSchema = z.object({
   retakePolicy: z.enum(['all_attempts', 'latest_attempt']).optional(),
   weakCourseThreshold: z.coerce.number().finite().min(0).max(100).optional(),
+  maxWeeklyStudyHours: z.coerce.number().finite().min(1).max(84).optional(),
 });
 
 function isPgUniqueViolation(err: unknown): boolean {
@@ -527,6 +528,7 @@ export function createAdminRouter(
       details: {
         retakePolicy: settings.retakePolicy,
         weakCourseThreshold: settings.weakCourseThreshold,
+        maxWeeklyStudyHours: settings.maxWeeklyStudyHours,
       },
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),

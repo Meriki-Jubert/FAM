@@ -238,6 +238,7 @@ export type ResitStatus = 'pending' | 'registered' | 'passed';
 export interface AppSettings {
   retakePolicy: RetakePolicy;
   weakCourseThreshold: number;
+  maxWeeklyStudyHours: number;
   updatedAt: string | null;
 }
 
@@ -400,6 +401,7 @@ export interface FocusCourseOption {
   mark: number | null;
   percentMark: number | null;
   earnsCredit: boolean | null;
+  excluded: boolean;
 }
 
 export interface FocusGoals {
@@ -468,10 +470,24 @@ export interface CourseStudySuggestion {
   courseName: string;
   creditValue: number;
   grade: string | null;
-  isWeak: boolean;
+  factor: number;
+  rawSuggestedHours: number;
   suggestedHours: number;
+  trimmedHours: number;
   currentWeekHours: number;
+  isWeak: boolean;
+  excluded: boolean;
   reason: string;
+}
+
+export interface FocusSuggestionSummary {
+  rawTotalHours: number;
+  totalSuggestedHours: number;
+  targetWeeklyHours: number;
+  maxWeeklyHours: number;
+  wasCapped: boolean;
+  belowTarget: boolean;
+  excludedCount: number;
 }
 
 export interface StudentFocusReport {
@@ -488,6 +504,7 @@ export interface StudentFocusReport {
   courses: FocusCourseOption[];
   report: FocusPeriodTotals;
   suggestions: CourseStudySuggestion[];
+  suggestionSummary: FocusSuggestionSummary;
   recentSessions: FocusSessionDTO[];
   deletedSessionCount: number;
 }

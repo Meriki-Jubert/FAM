@@ -28,6 +28,7 @@ export function GradingScalesPanel() {
   // Academic & GPA Settings
   const [retakePolicy, setRetakePolicy] = useState<RetakePolicy>('all_attempts');
   const [weakThreshold, setWeakThreshold] = useState('50');
+  const [maxWeeklyHours, setMaxWeeklyHours] = useState('21');
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Per-scale earns-credit draft maps
@@ -57,6 +58,7 @@ export function GradingScalesPanel() {
       setAssignments(assignRes.assignments);
       setRetakePolicy(settingsRes.settings.retakePolicy);
       setWeakThreshold(String(settingsRes.settings.weakCourseThreshold));
+      setMaxWeeklyHours(String(settingsRes.settings.maxWeeklyStudyHours ?? 21));
 
       const drafts: Record<string, Record<string, boolean>> = {};
       for (const s of scalesRes.scales) {
@@ -84,8 +86,13 @@ export function GradingScalesPanel() {
   const handleSaveSettings = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const threshold = Number(weakThreshold);
+    const weeklyCap = Number(maxWeeklyHours);
     if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
       setError('Default weak course threshold must be between 0 and 100.');
+      return;
+    }
+    if (!Number.isFinite(weeklyCap) || weeklyCap < 1 || weeklyCap > 84) {
+      setError('Max suggested weekly study hours must be between 1 and 84.');
       return;
     }
     setSavingSettings(true);
@@ -97,11 +104,13 @@ export function GradingScalesPanel() {
         body: JSON.stringify({
           retakePolicy,
           weakCourseThreshold: threshold,
+          maxWeeklyStudyHours: weeklyCap,
         }),
       });
       setRetakePolicy(res.settings.retakePolicy);
       setWeakThreshold(String(res.settings.weakCourseThreshold));
-      setFeedback('Saved academic & GPA settings.');
+      setMaxWeeklyHours(String(res.settings.maxWeeklyStudyHours));
+      setFeedback('Saved academic & study policy settings.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save academic settings.');
     } finally {
@@ -273,7 +282,7 @@ export function GradingScalesPanel() {
             Academic &amp; GPA Policy
           </h2>
         </div>
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
             <label
               htmlFor="retake-policy"
@@ -314,6 +323,28 @@ export function GradingScalesPanel() {
             />
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
               Courses failing to earn credit or scoring below this percentage appear under Weak Courses.
+            </p>
+          </div>
+          <div>
+            <label
+              htmlFor="max-weekly-study-hours"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Max suggested hours / week
+            </label>
+            <input
+              id="max-weekly-study-hours"
+              type="number"
+              min="1"
+              max="84"
+              step="0.5"
+              required
+              value={maxWeeklyHours}
+              onChange={(e) => setMaxWeeklyHours(e.target.value)}
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Caps total suggested study hours per week (default 21h); stronger courses are trimmed first.
             </p>
           </div>
         </div>

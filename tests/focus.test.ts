@@ -240,37 +240,122 @@ describe('Phase 4 reports and suggested weekly hours', () => {
     assert.equal(totals.courses[1].monthSeconds, 1800);
   });
 
-  it('suggests more hours for weak, high-credit courses and explains why', () => {
-    const suggestions = computeSuggestedWeeklyHours(
+  it('calculates weekly hours = credit × grade factor and shows maths in the reason', () => {
+    const { suggestions, summary } = computeSuggestedWeeklyHours(
       [
         {
-          courseCode: 'CSC201',
-          courseName: 'Data Structures',
-          creditValue: 6,
+          courseCode: 'MTH201',
+          courseName: 'Analysis',
+          creditValue: 4,
           grade: 'F',
-          percentMark: 38,
+          percentMark: 35,
           earnsCredit: false,
           currentWeekSeconds: 3600,
         },
         {
+          courseCode: 'CSC202',
+          courseName: 'Networks',
+          creditValue: 4,
+          grade: 'D+',
+          percentMark: 45,
+          earnsCredit: false,
+          currentWeekSeconds: 0,
+        },
+        {
+          courseCode: 'CSC203',
+          courseName: 'Databases',
+          creditValue: 4,
+          grade: 'C',
+          percentMark: 56,
+          earnsCredit: true,
+          currentWeekSeconds: 0,
+        },
+        {
           courseCode: 'ENG101',
           courseName: 'Technical Writing',
-          creditValue: 2,
-          grade: 'A',
-          percentMark: 88,
+          creditValue: 4,
+          grade: 'B+',
+          percentMark: 74,
           earnsCredit: true,
-          currentWeekSeconds: 1800,
+          currentWeekSeconds: 0,
+        },
+        {
+          courseCode: 'CSC305',
+          courseName: 'Compilers',
+          creditValue: 3,
+          grade: null,
+          percentMark: null,
+          earnsCredit: null,
+          currentWeekSeconds: 0,
         },
       ],
-      600, // 10 hours/week target
+      600, // 10h target (< 12.5h suggested)
+      21,
     );
 
-    assert.equal(suggestions.length, 2);
-    assert.equal(suggestions[0].courseCode, 'CSC201');
-    assert.equal(suggestions[0].isWeak, true);
-    assert.ok(suggestions[0].suggestedHours > suggestions[1].suggestedHours);
-    assert.match(suggestions[0].reason, /weak/i);
-    assert.match(suggestions[0].reason, /6 cr/i);
-    assert.match(suggestions[1].reason, /strong/i);
+    const byCode = new Map(suggestions.map((s) => [s.courseCode, s]));
+    assert.equal(byCode.get('MTH201')?.suggestedHours, 4);
+    assert.equal(byCode.get('MTH201')?.reason, 'F, 4 credits × 1.0 = 4h');
+    assert.equal(byCode.get('CSC202')?.suggestedHours, 3);
+    assert.equal(byCode.get('CSC202')?.reason, 'D+, 4 credits × 0.75 = 3h');
+    assert.equal(byCode.get('CSC203')?.suggestedHours, 2);
+    assert.equal(byCode.get('CSC203')?.reason, 'C, 4 credits × 0.5 = 2h');
+    assert.equal(byCode.get('ENG101')?.suggestedHours, 1);
+    assert.equal(byCode.get('ENG101')?.reason, 'B+, 4 credits × 0.25 = 1h');
+    assert.equal(byCode.get('CSC305')?.suggestedHours, 1.5);
+    assert.equal(byCode.get('CSC305')?.reason, 'No grade yet, 3 credits × 0.5 = 1.5h');
+
+    assert.equal(summary.rawTotalHours, 11.5);
+    assert.equal(summary.totalSuggestedHours, 11.5);
+    assert.equal(summary.targetWeeklyHours, 10);
+    assert.equal(summary.wasCapped, false);
+    assert.equal(summary.belowTarget, true);
+  });
+
+  it('caps total at 21h/week by trimming strong courses first and failed courses last', () => {
+    const { suggestions, summary } = computeSuggestedWeeklyHours(
+      [
+        { courseCode: 'F1', courseName: 'Failed 1', creditValue: 6, grade: 'F', percentMark: 30, earnsCredit: false, currentWeekSeconds: 0 }, // 6h
+        { courseCode: 'F2', courseName: 'Failed 2', creditValue: 6, grade: 'F', percentMark: 32, earnsCredit: false, currentWeekSeconds: 0 }, // 6h
+        { courseCode: 'D1', courseName: 'Low Pass', creditValue: 8, grade: 'D', percentMark: 42, earnsCredit: false, currentWeekSeconds: 0 }, // 6h
+        { courseCode: 'C1', courseName: 'Average', creditValue: 6, grade: 'C+', percentMark: 58, earnsCredit: true, currentWeekSeconds: 0 }, // 3h
+        { courseCode: 'A1', courseName: 'Strong', creditValue: 8, grade: 'A', percentMark: 88, earnsCredit: true, currentWeekSeconds: 0 }, // 2h
+      ],
+      1260, // 21h target
+      21,
+    );
+
+    // Raw total = 6 + 6 + 6 + 3 + 2 = 23h -> 2h excess trimmed strictly from A1 (strongest)
+    const byCode = new Map(suggestions.map((s) => [s.courseCode, s]));
+    assert.equal(summary.rawTotalHours, 23);
+    assert.equal(summary.totalSuggestedHours, 21);
+    assert.equal(summary.wasCapped, true);
+    assert.equal(summary.belowTarget, false);
+
+    assert.equal(byCode.get('A1')?.suggestedHours, 0);
+    assert.equal(byCode.get('A1')?.trimmedHours, 2);
+    assert.match(byCode.get('A1')?.reason ?? '', /trimmed to 0h for 21h cap/);
+    assert.equal(byCode.get('C1')?.suggestedHours, 3);
+    assert.equal(byCode.get('D1')?.suggestedHours, 6);
+    assert.equal(byCode.get('F1')?.suggestedHours, 6);
+    assert.equal(byCode.get('F2')?.suggestedHours, 6);
+  });
+
+  it('excludes opted-out courses (e.g. Sports) from totals and capping', () => {
+    const { suggestions, summary } = computeSuggestedWeeklyHours(
+      [
+        { courseCode: 'MTH101', courseName: 'Calculus', creditValue: 4, grade: 'F', percentMark: 30, earnsCredit: false, currentWeekSeconds: 0 },
+        { courseCode: 'SPT101', courseName: 'Sports', creditValue: 4, grade: null, percentMark: null, earnsCredit: null, currentWeekSeconds: 0, excluded: true },
+      ],
+      300, // 5h target
+      21,
+    );
+
+    const sports = suggestions.find((s) => s.courseCode === 'SPT101');
+    assert.equal(sports?.excluded, true);
+    assert.equal(sports?.suggestedHours, 0);
+    assert.equal(summary.excludedCount, 1);
+    assert.equal(summary.totalSuggestedHours, 4);
+    assert.equal(summary.belowTarget, false);
   });
 });
