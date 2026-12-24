@@ -195,7 +195,15 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
     if (!activeScale) return;
     setTargetError(null);
     setTargetResult(null);
-    const maxGpa = activeScale.maxGpa ?? 0;
+    if (!activeScale.scale.id) {
+      setTargetError('Ask admin to assign a grading scale.');
+      return;
+    }
+    const maxGpa = activeScale.maxGpa;
+    if (maxGpa === null || !Number.isFinite(maxGpa) || maxGpa <= 0) {
+      setTargetError('This grading scale does not have a maximum GPA configured.');
+      return;
+    }
     const targetGpa = Number(targetGpaInput);
     const nextSemesterCredits = Number(nextCreditsInput);
 
@@ -302,6 +310,13 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
   const activeResitCount = activeScale
     ? activeScale.resits.filter((r) => r.effectiveStatus !== 'passed').length
     : 0;
+  const hasAssignedScale = Boolean(activeScale?.scale.id);
+  const canCalculateTarget = Boolean(
+    activeScale &&
+      hasAssignedScale &&
+      activeScale.maxGpa !== null &&
+      activeScale.maxGpa > 0,
+  );
 
   return (
     <div className="space-y-6">
@@ -452,6 +467,19 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
               </p>
             )}
           </div>
+
+          {!hasAssignedScale && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400"
+                aria-hidden="true"
+              />
+              <span>Ask admin to assign a grading scale to calculate GPA and use the target calculator.</span>
+            </div>
+          )}
 
           {/* KPI Summary Row */}
           <section
@@ -775,15 +803,19 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                         {formatGpa(s.cumulativeGpa)}
                       </td>
                       <td className="px-5 py-3.5">
-                        {s.warnings.length === 0 ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Matched
-                          </span>
-                        ) : (
+                        {s.warnings.length > 0 ? (
                           <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
                             <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                             {s.warnings.length} mismatch{s.warnings.length === 1 ? '' : 'es'}
+                          </span>
+                        ) : s.gpa === null ? (
+                          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Not calculated
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Matched
                           </span>
                         )}
                       </td>
@@ -804,11 +836,21 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                   Target GPA Calculator
                 </h2>
               </div>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Uses {formatNum(activeScale.cumulativeCreditsForGpa)} GPA credits and{' '}
-                {formatNum(activeScale.totalGradePoints)} grade points on {activeScale.scale.name}
-                {activeScale.maxGpa !== null ? ` (max ${formatNum(activeScale.maxGpa)})` : ''}.
-              </p>
+              {!hasAssignedScale ? (
+                <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  Ask admin to assign a grading scale
+                </p>
+              ) : !canCalculateTarget ? (
+                <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                  This grading scale does not have a maximum GPA configured.
+                </p>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Uses {formatNum(activeScale.cumulativeCreditsForGpa)} GPA credits and{' '}
+                  {formatNum(activeScale.totalGradePoints)} grade points on {activeScale.scale.name}
+                  {activeScale.maxGpa !== null ? ` (max ${formatNum(activeScale.maxGpa)})` : ''}.
+                </p>
+              )}
 
               <form onSubmit={(e) => void handleCalculateTarget(e)} className="mt-4 space-y-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -825,6 +867,7 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                       step="0.01"
                       min="0"
                       required
+                      disabled={!canCalculateTarget}
                       value={targetGpaInput}
                       onChange={(e) => setTargetGpaInput(e.target.value)}
                       placeholder={
@@ -832,7 +875,7 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                           ? `e.g. ${(activeScale.maxGpa * 0.75).toFixed(2)}`
                           : 'e.g. 3.00'
                       }
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:disabled:bg-slate-900"
                     />
                   </div>
                   <div>
@@ -848,16 +891,17 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                       step="0.5"
                       min="0.5"
                       required
+                      disabled={!canCalculateTarget}
                       value={nextCreditsInput}
                       onChange={(e) => setNextCreditsInput(e.target.value)}
-                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:disabled:bg-slate-900"
                     />
                   </div>
                 </div>
                 <button
                   type="submit"
-                  disabled={targetLoading}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#173a5d] disabled:opacity-60 sm:w-auto dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+                  disabled={!canCalculateTarget || targetLoading}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#173a5d] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
                 >
                   <Calculator className="h-4 w-4" aria-hidden="true" />
                   {targetLoading ? 'Calculating...' : 'Calculate GPA needed'}
