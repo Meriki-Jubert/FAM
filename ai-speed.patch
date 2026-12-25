@@ -1,0 +1,38 @@
+diff --git a/server/modules/ai/adapters.ts b/server/modules/ai/adapters.ts
+index 1c0bc2d..4bf18f8 100644
+--- a/server/modules/ai/adapters.ts
++++ b/server/modules/ai/adapters.ts
+@@ -118,6 +118,11 @@ export function createGeminiAdapter(): AiProviderAdapter {
+         store: false,
+       };
+ 
++      // Gemini 3+ defaults to deep ("high") thinking, far too slow for chat and slip reading
++      if (/^gemini-(3|4|helium)/.test(provider.model)) {
++        payload.generation_config = { thinking_level: 'low' };
++      }
++
+       if (req.expectJson) {
+         payload.response_format = req.jsonSchema
+           ? {
+@@ -132,9 +137,18 @@ export function createGeminiAdapter(): AiProviderAdapter {
+       }
+ 
+       try {
+-        const interaction = await ai.interactions.create(
+-          payload as Parameters<typeof ai.interactions.create>[0],
+-        );
++        // Own timer as well, so a stalled call can never hang the chat
++        const limitMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
++        let timer: NodeJS.Timeout | undefined;
++        const interaction = await Promise.race([
++          ai.interactions.create(
++            payload as Parameters<typeof ai.interactions.create>[0],
++            { timeout: limitMs, maxRetries: 0 },
++          ),
++          new Promise<never>((_, reject) => {
++            timer = setTimeout(() => reject(new Error(`${provider.name} request timed out.`)), limitMs);
++          }),
++        ]).finally(() => clearTimeout(timer));
+         const text = (interaction as { output_text?: string }).output_text?.trim() ?? '';
+         if (!text) {
+           throw new Error('Gemini returned an empty response.');
