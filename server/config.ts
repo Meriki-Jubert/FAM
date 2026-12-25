@@ -19,6 +19,7 @@ export interface AppConfig {
     displayName: string;
   };
   geminiApiKey: string | null;
+  aiSecretKey: string | null;
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, name: string): number {
@@ -86,5 +87,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       displayName: (env.ADMIN_DISPLAY_NAME || 'Family Administrator').trim(),
     },
     geminiApiKey: env.GEMINI_API_KEY?.trim() || null,
+    aiSecretKey: env.AI_SECRET_KEY?.trim() || null,
   };
 }

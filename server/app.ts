@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { createAuthMiddleware, requireSameOrigin } from './middleware/auth.js';
 import { LoginRateLimiter } from './modules/auth/rateLimit.js';
 import { createAdminRouter } from './routes/admin.routes.js';
+import { createAiRouter } from './routes/ai.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createDashboardRouter } from './routes/dashboard.routes.js';
 import { createFocusRouter } from './routes/focus.routes.js';
@@ -30,6 +31,7 @@ export interface CreateAppOptions {
   loginRateLimitWindowMs: number;
   loginRateLimitMaxAttempts: number;
   geminiApiKey?: string | null;
+  aiSecretKey?: string | null;
   backupDir?: string;
   toolSigningSecret?: Buffer;
   toolSignedUrlTtlSeconds?: number;
@@ -87,17 +89,20 @@ export function createApp(options: CreateAppOptions): express.Express {
 
   app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
+  const aiEnv = {
+    geminiApiKey: options.geminiApiKey,
+    aiSecretKey: options.aiSecretKey,
+  };
   app.use(
     '/api/results',
-    createResultsRouter(options.pool, options.storage, requireAuth, {
-      geminiApiKey: options.geminiApiKey,
-    }),
+    createResultsRouter(options.pool, options.storage, requireAuth, aiEnv),
   );
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/planner', createPlannerRouter(options.pool, requireAuth));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
   app.use('/api/wrapped', createWrappedRouter(options.pool, requireAuth));
+  app.use('/api/ai', createAiRouter(options.pool, options.storage, requireAuth, aiEnv));
   // Cookie-less signed-URL server for hostile sandboxed tools (outside /api, no cookies)
   app.use(
     '/sandbox/t',
@@ -114,7 +119,7 @@ export function createApp(options: CreateAppOptions): express.Express {
       signedUrlTtlSeconds: options.toolSignedUrlTtlSeconds,
     }),
   );
-  app.use('/api/admin', createAdminRouter(options.pool, requireAuth, { backupDir }));
+  app.use('/api/admin', createAdminRouter(options.pool, requireAuth, { backupDir, aiEnv }));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.', code: 'NOT_FOUND' });

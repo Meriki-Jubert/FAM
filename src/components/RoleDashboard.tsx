@@ -15,6 +15,7 @@ import {
   Scale,
   ScrollText,
   Snowflake,
+  Sparkles,
   Timer,
   TrendingUp,
   Trophy,
@@ -63,7 +64,7 @@ interface RoleDashboardProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
-  onNavigate?: (tab: 'results' | 'gpa' | 'focus' | 'league' | 'planner' | 'wrapped' | 'tools' | 'history' | 'scales' | 'users' | 'links' | 'audit') => void;
+  onNavigate?: (tab: 'results' | 'gpa' | 'focus' | 'league' | 'planner' | 'wrapped' | 'tools' | 'ai' | 'ai-providers' | 'history' | 'scales' | 'users' | 'links' | 'audit') => void;
 }
 
 export function RoleDashboard({
@@ -323,6 +324,17 @@ export function RoleDashboard({
                 <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
                   <Wrench className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
                   Tool Centre
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('ai-providers')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  AI Providers
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
@@ -705,6 +717,17 @@ export function RoleDashboard({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate('ai')}
+                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  AI Parent Helper
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('history')}
                 className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
               >
@@ -797,6 +820,17 @@ export function RoleDashboard({
                 <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
                   <Wrench className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
                   Tool Centre
+                </span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('ai')}
+                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+              >
+                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  AI Study Tutor
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>

@@ -77,6 +77,7 @@ async function main(): Promise<void> {
     loginRateLimitWindowMs: config.loginRateLimitWindowMs,
     loginRateLimitMaxAttempts: config.loginRateLimitMaxAttempts,
     geminiApiKey: config.geminiApiKey,
+    aiSecretKey: config.aiSecretKey,
     backupDir: config.backupDir,
   });
 

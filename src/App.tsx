@@ -8,6 +8,7 @@ import {
   LogOut,
   Scale,
   ScrollText,
+  Sparkles,
   Timer,
   TrendingUp,
   Trophy,
@@ -17,10 +18,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
+import { AiProvidersPanel } from './components/admin/AiProvidersPanel';
 import { AuditLogPanel } from './components/admin/AuditLogPanel';
 import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
 import { LinksPanel } from './components/admin/LinksPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
+import { AiCompanionPanel } from './components/ai/AiCompanionPanel';
 import { ChangePasswordView } from './components/ChangePasswordView';
 import { FocusPanel } from './components/focus/FocusPanel';
 import { GpaPanel } from './components/gpa/GpaPanel';
@@ -50,6 +53,8 @@ type AppTab =
   | 'planner'
   | 'wrapped'
   | 'tools'
+  | 'ai'
+  | 'ai-providers'
   | 'history'
   | 'scales'
   | 'users'
@@ -208,6 +213,7 @@ export default function App() {
           { id: 'planner', label: 'Planner', Icon: CalendarClock },
           { id: 'wrapped', label: 'Wrapped', Icon: BookOpenCheck },
           { id: 'tools', label: 'Tools', Icon: Wrench },
+          { id: 'ai-providers', label: 'AI Providers', Icon: Sparkles },
           { id: 'scales', label: 'Scales', Icon: Scale },
           { id: 'users', label: 'Users', Icon: Users },
           { id: 'links', label: 'Links', Icon: Link2 },
@@ -224,6 +230,7 @@ export default function App() {
             { id: 'planner', label: 'Planner', Icon: CalendarClock },
             { id: 'wrapped', label: 'Wrapped', Icon: BookOpenCheck },
             { id: 'tools', label: 'Tools', Icon: Wrench },
+            { id: 'ai', label: 'AI Helper', Icon: Sparkles },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -236,6 +243,7 @@ export default function App() {
             { id: 'planner', label: 'Planner', Icon: CalendarClock },
             { id: 'wrapped', label: 'Wrapped', Icon: BookOpenCheck },
             { id: 'tools', label: 'Tools', Icon: Wrench },
+            { id: 'ai', label: 'AI Tutor', Icon: Sparkles },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -247,7 +255,7 @@ export default function App() {
             id: 'results',
             label: 'Study',
             Icon: FileText,
-            activeGroup: ['results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales'],
+            activeGroup: ['results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
@@ -257,7 +265,7 @@ export default function App() {
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa'] },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools', 'ai'] },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -265,7 +273,7 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools', 'ai'] },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -358,9 +366,10 @@ export default function App() {
                 activeTab === 'planner' ||
                 activeTab === 'wrapped' ||
                 activeTab === 'tools' ||
-                activeTab === 'scales') && (
+                activeTab === 'scales' ||
+                activeTab === 'ai-providers') && (
                 <div
-                  className="mb-5 grid grid-cols-4 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:grid-cols-8 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:grid-cols-9 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                   role="tablist"
                   aria-label="Study and results sections"
                 >
@@ -468,6 +477,19 @@ export default function App() {
                   >
                     Scales
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'ai-providers'}
+                    onClick={() => setActiveTab('ai-providers')}
+                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
+                      activeTab === 'ai-providers'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    AI
+                  </button>
                 </div>
               )}
 
@@ -476,11 +498,12 @@ export default function App() {
                 activeTab === 'league' ||
                 activeTab === 'planner' ||
                 activeTab === 'wrapped' ||
-                activeTab === 'tools') && (
+                activeTab === 'tools' ||
+                activeTab === 'ai') && (
                 <div
-                  className="mb-5 grid grid-cols-5 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className="mb-5 grid grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                   role="tablist"
-                  aria-label="Focus, League, Planner, Wrapped, and Tools"
+                  aria-label="Focus, League, Planner, Wrapped, Tools, and AI"
                 >
                   <button
                     type="button"
@@ -546,6 +569,19 @@ export default function App() {
                     }`}
                   >
                     Tools
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'ai'}
+                    onClick={() => setActiveTab('ai')}
+                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
+                      activeTab === 'ai'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    AI
                   </button>
                 </div>
               )}
@@ -645,6 +681,12 @@ export default function App() {
             {activeTab === 'wrapped' && <WrappedPanel currentUser={user} />}
 
             {activeTab === 'tools' && <ToolsPanel currentUser={user} />}
+
+            {activeTab === 'ai' && (user.role === 'student' || user.role === 'parent') && (
+              <AiCompanionPanel currentUser={user} />
+            )}
+
+            {activeTab === 'ai-providers' && user.role === 'admin' && <AiProvidersPanel />}
 
             {activeTab === 'history' && user.role === 'parent' && (
               <ResultAuditLogPanel currentUser={user} />

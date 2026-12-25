@@ -45,6 +45,8 @@ services:
       LOGIN_RATE_LIMIT_MAX_ATTEMPTS: ${LOGIN_RATE_LIMIT_MAX_ATTEMPTS:-10}
       # Optional: leave empty to keep Gemini AI fallback completely disabled
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      # 32-byte key (or passphrase) used to encrypt admin-added AI provider keys (AES-256-GCM)
+      AI_SECRET_KEY: ${AI_SECRET_KEY:-}
     ports:
       - "${APP_PORT:-8443}:${APP_PORT:-8443}"
     volumes:

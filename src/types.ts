@@ -43,6 +43,11 @@ export interface PdfExtractionResult {
   pageCount: number;
   extractedCharCount: number;
   extractedAt: string;
+  aiProviderName?: string;
+  aiProviderType?: string;
+  aiModel?: string;
+  usedFallback?: boolean;
+  redactionCount?: number;
 }
 
 export interface User {
@@ -974,3 +979,117 @@ export interface WrappedReportDTO {
   hasAnyData: boolean;
   cards: WrappedCardDTO[];
 }
+
+// Phase 10a: AI Providers, PDF Reading & Companions
+export type AiProviderType = 'gemini' | 'huggingface' | 'groq' | 'openrouter';
+export type TutorMode = 'teach' | 'guide' | 'show';
+
+export interface AiProviderPreset {
+  type: AiProviderType;
+  label: string;
+  endpointUrl: string | null;
+  defaultModel: string;
+  defaultVision: boolean;
+  notes: string;
+}
+
+export interface AiProviderAdminDTO {
+  id: string;
+  name: string;
+  providerType: AiProviderType;
+  model: string;
+  keyLast4: string;
+  isEnabled: boolean;
+  supportsVision: boolean;
+  priority: number;
+  lastTestStatus: 'ok' | 'error' | null;
+  lastTestMessage: string | null;
+  lastTestedAt: string | null;
+  source: 'db' | 'env';
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface AiSettingsDTO {
+  dailyMessageLimit: number;
+  envGeminiConfigured: boolean;
+  envGeminiEnabled: boolean;
+  envGeminiModel: string;
+  envGeminiPriority: number;
+  encryptionConfigured: boolean;
+}
+
+export interface AiUsageStatus {
+  dateKey: string;
+  usedMessages: number;
+  dailyLimit: number;
+  remainingMessages: number;
+  pdfReadsToday: number;
+}
+
+export interface AiAvailabilitySummary {
+  available: boolean;
+  hasVision: boolean;
+  hasPdfCapable: boolean;
+  providerCount: number;
+  providers: Array<{
+    name: string;
+    providerType: AiProviderType;
+    model: string;
+    supportsVision: boolean;
+  }>;
+}
+
+export interface StudyNoteDTO {
+  id: string;
+  title: string;
+  originalFilename: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  charCount: number;
+  createdAt: string;
+}
+
+export interface AiConversationDTO {
+  id: string;
+  title: string;
+  role: 'student' | 'parent';
+  tutorMode: TutorMode | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiMessageDTO {
+  id: string;
+  conversationId: string;
+  sender: 'user' | 'assistant';
+  content: string;
+  tutorMode: TutorMode | null;
+  hasImage: boolean;
+  noteIds: string[];
+  providerName: string | null;
+  providerType: string | null;
+  model: string | null;
+  usedFallback: boolean;
+  isAiGenerated: boolean;
+  createdAt: string;
+}
+
+export interface ParentAliasLegendItem {
+  label: string;
+  studentId: string;
+  displayName: string;
+}
+
+export interface AiFirstExtractionMetadata {
+  providerName: string | null;
+  providerType: string | null;
+  model: string | null;
+  usedFallback: boolean;
+  usedLocalBackup: boolean;
+  requiresConsentForScanned: boolean;
+  redactionCount: number;
+  note: string | null;
+}
+

@@ -102,7 +102,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS semester_wrapped_periods, planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS ai_messages, ai_conversations, ai_study_notes, ai_usage_daily, ai_user_preferences, ai_settings, ai_providers, semester_wrapped_periods, planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -1375,6 +1375,45 @@ if (!testDatabaseUrl) {
         (await api(`/api/wrapped/periods/${wrappedPeriodId}`, { method: 'DELETE', cookie: adminCookie })).status,
         200,
       );
+
+      // Phase 10a checks: AI provider admin RBAC, private student chats, first-use notice gate
+      assert.equal((await api('/api/admin/ai/providers', { cookie: studentCookie })).status, 403);
+      assert.equal((await api('/api/admin/ai/providers', { cookie: parentCookie })).status, 403);
+      assert.equal((await api('/api/admin/ai/providers', { cookie: adminCookie })).status, 200);
+
+      // Student creates a private tutor conversation
+      const stuChatRes = await api('/api/ai/conversations', {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { title: 'Private algebra chat', tutorMode: 'guide' },
+      });
+      assert.equal(stuChatRes.status, 201);
+      const stuChatId = (stuChatRes.json.conversation as { id: string }).id;
+
+      // Linked parent and other student CANNOT read or delete the student's private chat
+      assert.equal((await api(`/api/ai/conversations/${stuChatId}`, { cookie: parentCookie })).status, 404);
+      assert.equal((await api(`/api/ai/conversations/${stuChatId}`, { cookie: otherCookie })).status, 404);
+      assert.equal(
+        (await api(`/api/ai/conversations/${stuChatId}`, { method: 'DELETE', cookie: parentCookie })).status,
+        404,
+      );
+
+      // Unacknowledged first-use notice blocks sending messages
+      const blockedMsg = await api(`/api/ai/conversations/${stuChatId}/messages`, {
+        method: 'POST',
+        cookie: studentCookie,
+        body: { message: 'Help me factor x^2 - 9' },
+      });
+      assert.equal(blockedMsg.status, 403);
+      assert.equal(blockedMsg.json.code, 'AI_NOTICE_REQUIRED');
+
+      // Student deletes their own private chat
+      assert.equal(
+        (await api(`/api/ai/conversations/${stuChatId}`, { method: 'DELETE', cookie: studentCookie })).status,
+        200,
+      );
+      // Parents cannot upload student study notes
+      assert.equal((await api('/api/ai/notes', { cookie: parentCookie })).status, 403);
     });
 
     it('rate limits repeated failed login attempts', async () => {

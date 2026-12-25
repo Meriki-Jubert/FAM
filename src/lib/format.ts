@@ -95,6 +95,15 @@ const ACTION_LABELS: Record<string, string> = {
   'wrapped.period_created': 'Wrapped semester added',
   'wrapped.period_updated': 'Wrapped semester updated',
   'wrapped.period_deleted': 'Wrapped semester deleted',
+  'admin.ai_provider_added': 'AI provider added',
+  'admin.ai_provider_updated': 'AI provider updated',
+  'admin.ai_provider_removed': 'AI provider removed',
+  'admin.ai_settings_updated': 'AI settings updated',
+  'ai.notice_acknowledged': 'AI data notice accepted',
+  'ai.study_note_uploaded': 'Study note PDF uploaded',
+  'ai.tutor_reply': 'AI tutor answered',
+  'ai.parent_reply': 'AI parent companion answered',
+  'ai.chat_deleted': 'AI chat deleted',
 };
 
 export function formatAuditAction(action: string): string {
@@ -156,6 +165,13 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'wrapped.period_created', label: 'Wrapped semester added' },
   { value: 'wrapped.period_updated', label: 'Wrapped semester updated' },
   { value: 'wrapped.period_deleted', label: 'Wrapped semester deleted' },
+  { value: 'admin.ai_provider_added', label: 'AI provider added' },
+  { value: 'admin.ai_provider_updated', label: 'AI provider updated' },
+  { value: 'admin.ai_provider_removed', label: 'AI provider removed' },
+  { value: 'admin.ai_settings_updated', label: 'AI settings updated' },
+  { value: 'ai.study_note_uploaded', label: 'Study note PDF uploaded' },
+  { value: 'ai.tutor_reply', label: 'AI tutor answered' },
+  { value: 'ai.parent_reply', label: 'AI parent companion answered' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

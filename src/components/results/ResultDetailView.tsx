@@ -342,7 +342,10 @@ export function ResultDetailView({
     setError(null);
     setFeedback(null);
     try {
-      const res = await apiRequest<{ result: AcademicResultDetail }>(
+      const res = await apiRequest<{
+        result: AcademicResultDetail;
+        aiExtraction?: { providerName: string | null; model: string | null; usedFallback: boolean; usedLocalBackup: boolean; redactionCount: number };
+      }>(
         `/api/results/${result.id}/ai-extract`,
         {
           method: 'POST',
@@ -352,9 +355,13 @@ export function ResultDetailView({
       setShowAiConsentModal(false);
       setResult(res.result);
       syncSelectedExtracted(res.result);
-      setFeedback(
-        'AI extraction complete. Review all rows and flags before saving or verifying — nothing was auto-verified.',
-      );
+      const meta = res.aiExtraction;
+      const sourceText = meta?.usedLocalBackup
+        ? 'AI unavailable — read with local PDF parser backup.'
+        : meta?.providerName
+          ? `Read by ${meta.providerName}${meta.model ? ` (${meta.model})` : ''}${meta.usedFallback ? ' (backup provider)' : ''}.${meta.redactionCount > 0 ? ` ${meta.redactionCount} personal detail(s) removed before sending.` : ''}`
+          : 'AI extraction complete.';
+      setFeedback(`${sourceText} Review all rows and flags before saving or verifying — nothing was auto-verified.`);
       onChanged();
     } catch (err) {
       setShowAiConsentModal(false);
@@ -865,9 +872,12 @@ export function ResultDetailView({
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Source:{' '}
                 {result.extractionSource === 'gemini_ai'
-                  ? 'Gemini AI fallback'
-                  : 'Local PDF parser (no cloud)'}
-                {' · '}Extracted values never auto-verify.
+                  ? `${result.extractionSummary?.aiProviderName ?? 'AI provider'}${result.extractionSummary?.aiModel ? ` (${result.extractionSummary.aiModel})` : ''}${result.extractionSummary?.usedFallback ? ' · backup' : ''}`
+                  : 'Local PDF parser backup (no cloud)'}
+                {result.extractionSummary?.redactionCount && result.extractionSummary.redactionCount > 0
+                  ? ` · ${result.extractionSummary.redactionCount} personal detail(s) redacted`
+                  : ''}
+                {' · '}Pre-fill only, never auto-verified.
               </p>
             </div>
 
@@ -880,7 +890,7 @@ export function ResultDetailView({
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${reExtracting ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  {reExtracting ? 'Reading...' : 'Re-read PDF locally'}
+                  {reExtracting ? 'Reading...' : 'Re-read locally'}
                 </button>
                 {aiFallbackEnabled && (
                   <button
@@ -889,7 +899,7 @@ export function ResultDetailView({
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
                   >
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    Use AI fallback
+                    {result.extractionStatus === 'scanned' ? 'Send scanned PDF to AI' : 'Re-read with AI'}
                   </button>
                 )}
               </div>
@@ -1653,7 +1663,7 @@ export function ResultDetailView({
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between gap-4">
               <h2 id="ai-consent-title" className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Send PDF to Gemini API?
+                {result.extractionStatus === 'scanned' ? 'Send scanned PDF to AI?' : 'Read result slip with AI?'}
               </h2>
               <button
                 type="button"
@@ -1665,12 +1675,25 @@ export function ResultDetailView({
               </button>
             </div>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              Normally FAMS reads PDFs strictly on your home server with no cloud calls.
-              Because optional AI fallback is enabled on this server, confirming will send{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {activeDoc?.originalFilename ?? 'this PDF'}
-              </strong>{' '}
-              to the Gemini API to extract course grades. Extracted rows will still require your review and will never auto-verify.
+              {result.extractionStatus === 'scanned' ? (
+                <>
+                  Because{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {activeDoc?.originalFilename ?? 'this PDF'}
+                  </strong>{' '}
+                  looks scanned or image-only, FAMS cannot remove your name or matricule automatically before sending.
+                  Do you consent to sending the raw PDF to the configured AI provider?
+                </>
+              ) : (
+                <>
+                  FAMS will extract the text from{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {activeDoc?.originalFilename ?? 'this PDF'}
+                  </strong>{' '}
+                  on the server, remove your name and matricule first, and send only the cleaned text to the active AI provider.
+                </>
+              )}{' '}
+              Extracted rows are pre-fill only — you review and verify before anything becomes official.
             </p>
             <div className="mt-6 flex gap-2">
               <button
@@ -1679,7 +1702,7 @@ export function ResultDetailView({
                 onClick={() => void handleAiExtract()}
                 className="min-h-[44px] flex-1 rounded-xl bg-indigo-700 px-4 text-sm font-semibold text-white hover:bg-indigo-800 disabled:opacity-60 dark:bg-indigo-600 dark:hover:bg-indigo-500"
               >
-                {aiExtracting ? 'Sending...' : 'Send to Gemini API'}
+                {aiExtracting ? 'Sending...' : result.extractionStatus === 'scanned' ? 'Yes, send scanned PDF' : 'Read with AI'}
               </button>
               <button
                 type="button"

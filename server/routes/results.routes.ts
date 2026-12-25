@@ -15,10 +15,8 @@ import {
   recordAuditEvent,
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
-import {
-  extractResultWithGemini,
-  isAiFallbackEnabled,
-} from '../modules/results/aiExtractor.js';
+import { getAiAvailabilitySummary, type AiEnvConfig } from '../modules/ai/aiService.js';
+import { extractResultSlipAiFirst } from '../modules/ai/resultSlipAi.js';
 import {
   getAssignedScaleForStudent,
   validateGradeAgainstScale,
@@ -149,10 +147,13 @@ export function createResultsRouter(
   pool: pg.Pool,
   storage: StorageHandle,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
-  options: { geminiApiKey?: string | null } = {},
+  options: { geminiApiKey?: string | null; aiSecretKey?: string | null } = {},
 ): Router {
   const router = Router();
-  const aiApiKey = options.geminiApiKey?.trim() || null;
+  const aiEnv: AiEnvConfig = {
+    geminiApiKey: options.geminiApiKey?.trim() || null,
+    aiSecretKey: options.aiSecretKey?.trim() || null,
+  };
 
   router.use((req, res, next) => void requireAuth(req, res, next));
 
@@ -172,9 +173,14 @@ export function createResultsRouter(
     };
   }
 
-  // Reports whether optional Gemini AI fallback is enabled on the server (never exposes key; blocked for parents)
+  // Reports whether AI PDF reading is enabled on the server (never exposes keys; blocked for parents)
   router.get('/extraction-capabilities', requireRole(pool, 'student', 'admin'), asyncHandler(async (_req, res) => {
-    res.status(200).json({ aiFallbackEnabled: isAiFallbackEnabled(aiApiKey) });
+    const availability = await getAiAvailabilitySummary(pool, aiEnv);
+    res.status(200).json({
+      aiFallbackEnabled: availability.available,
+      hasPdfCapable: availability.hasPdfCapable,
+      providerCount: availability.providerCount,
+    });
   }));
 
   // Student's currently assigned grading scale (used by grade entry form)
@@ -362,9 +368,15 @@ export function createResultsRouter(
           sha256Hash: validation.sha256,
         });
 
-        // Always run LOCAL positioned pdfjs extraction (no cloud, never auto-verifies).
-        const extraction = await extractResultFromPdfBuffer(file.buffer, {
+        // AI-first for digital PDFs (name & matricule redacted on server first);
+        // local PDF parser runs automatically if AI is off/offline/over-limit or if PDF is scanned.
+        const { extraction, meta: aiMeta } = await extractResultSlipAiFirst(pool, file.buffer, {
+          userId: req.auth!.user.id,
+          studentNames: [req.auth!.user.displayName],
+          studentUsernames: [req.auth!.user.username],
           gradePoints: assignedScale?.gradePoints,
+          env: aiEnv,
+          allowRawScannedSend: false,
         });
         await saveExtractionResult(pool, created.resultId, extraction, {
           applySummaryMetrics: true,
@@ -419,9 +431,11 @@ export function createResultsRouter(
         });
 
         const detail = await getResultDetail(pool, created.resultId);
+        const availability = await getAiAvailabilitySummary(pool, aiEnv);
         res.status(201).json({
           result: detail,
-          aiFallbackEnabled: isAiFallbackEnabled(aiApiKey),
+          aiFallbackEnabled: availability.available,
+          aiExtraction: aiMeta,
         });
       } catch (err) {
         if (isPgUniqueViolation(err)) {
@@ -466,9 +480,11 @@ export function createResultsRouter(
       return;
     }
 
+    const availability = viewer.role === 'parent' ? null : await getAiAvailabilitySummary(pool, aiEnv);
     res.status(200).json({
       result: redactExtractionForViewer(detail, viewer.role),
-      aiFallbackEnabled: viewer.role === 'parent' ? false : isAiFallbackEnabled(aiApiKey),
+      aiFallbackEnabled: availability ? availability.available : false,
+      aiHasPdfCapable: availability ? availability.hasPdfCapable : false,
     });
   }));
 
@@ -632,8 +648,13 @@ export function createResultsRouter(
         sha256Hash: validation.sha256,
       });
 
-      const extraction = await extractResultFromPdfBuffer(file.buffer, {
+      const { extraction } = await extractResultSlipAiFirst(pool, file.buffer, {
+        userId: req.auth!.user.id,
+        studentNames: [req.auth!.user.displayName],
+        studentUsernames: [req.auth!.user.username],
         gradePoints: existing.gradingScaleGradePoints,
+        env: aiEnv,
+        allowRawScannedSend: false,
       });
       await saveExtractionResult(pool, existing.id, extraction, {
         applySummaryMetrics: true,
@@ -751,11 +772,12 @@ export function createResultsRouter(
     res.status(200).json({ result: updated });
   }));
 
-  // Optional Gemini API fallback extraction (disabled unless GEMINI_API_KEY set; requires explicit user consent)
+  // Manual AI reading / retry (digital PDFs are redacted first; scanned PDFs require explicit consent)
   router.post('/:id/ai-extract', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
-    if (!isAiFallbackEnabled(aiApiKey) || !aiApiKey) {
+    const availability = await getAiAvailabilitySummary(pool, aiEnv);
+    if (!availability.available) {
       res.status(503).json({
-        error: 'Optional AI fallback is disabled because GEMINI_API_KEY is not configured on this server.',
+        error: 'AI reading is disabled because no AI providers are enabled on this server.',
         code: 'AI_DISABLED',
       });
       return;
@@ -763,7 +785,7 @@ export function createResultsRouter(
 
     if (req.body?.confirmed !== true) {
       res.status(400).json({
-        error: 'Explicit confirmation is required before sending a PDF to the Gemini API.',
+        error: 'Explicit confirmation is required before sending a PDF to the AI provider.',
         code: 'CONSENT_REQUIRED',
       });
       return;
@@ -781,7 +803,7 @@ export function createResultsRouter(
       return;
     }
     if (existing.studentId !== req.auth!.user.id) {
-      res.status(403).json({ error: 'You can only run AI fallback on your own results.', code: 'FORBIDDEN' });
+      res.status(403).json({ error: 'You can only run AI reading on your own results.', code: 'FORBIDDEN' });
       return;
     }
 
@@ -799,9 +821,13 @@ export function createResultsRouter(
 
     const buffer = await fs.promises.readFile(absPath);
     try {
-      const extraction = await extractResultWithGemini(buffer, {
-        apiKey: aiApiKey,
+      const { extraction, meta } = await extractResultSlipAiFirst(pool, buffer, {
+        userId: req.auth!.user.id,
+        studentNames: [req.auth!.user.displayName],
+        studentUsernames: [req.auth!.user.username],
         gradePoints: existing.gradingScaleGradePoints,
+        env: aiEnv,
+        allowRawScannedSend: true,
       });
       await saveExtractionResult(pool, existing.id, extraction, { applySummaryMetrics: true });
 
@@ -809,10 +835,15 @@ export function createResultsRouter(
         actorUserId: req.auth!.user.id,
         targetUserId: existing.studentId,
         action: 'result.ai_extracted',
-        outcome: 'success',
+        outcome: meta.usedLocalBackup ? 'failure' : 'success',
         details: {
           resultId: existing.id,
           source: extraction.source,
+          providerName: meta.providerName,
+          model: meta.model,
+          usedFallback: meta.usedFallback,
+          usedLocalBackup: meta.usedLocalBackup,
+          redactionCount: meta.redactionCount,
           rowCount: extraction.rows.length,
           flagCount:
             extraction.flags.length +
@@ -823,7 +854,7 @@ export function createResultsRouter(
       });
 
       const updated = await getResultDetail(pool, existing.id);
-      res.status(200).json({ result: updated });
+      res.status(200).json({ result: updated, aiExtraction: meta });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI extraction failed.';
       await recordAuditEvent(pool, {

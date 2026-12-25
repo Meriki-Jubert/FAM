@@ -14,6 +14,18 @@ import {
   recordAuditEvent,
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
+import {
+  createAiProvider,
+  deleteAiProvider,
+  getResolvedProviderById,
+  listAiProvidersForAdmin,
+  recordProviderTestResult,
+  runWithProviderFallback,
+  updateAiProvider,
+  updateAiSettings,
+  type AiEnvConfig,
+} from '../modules/ai/aiService.js';
+import { AI_PROVIDER_PRESETS } from '../modules/ai/presets.js';
 import { getBackupStatus } from '../modules/backup/backupStatus.service.js';
 import {
   assignGradingScaleToStudent,
@@ -110,10 +122,11 @@ function isPgUniqueViolation(err: unknown): boolean {
 export function createAdminRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
-  options: { backupDir?: string } = {},
+  options: { backupDir?: string; aiEnv?: AiEnvConfig } = {},
 ): Router {
   const router = Router();
   const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
+  const aiEnv: AiEnvConfig = options.aiEnv ?? {};
 
   router.use((req, res, next) => void requireAuth(req, res, next));
   router.use(requireRole(pool, 'admin'));
@@ -543,6 +556,227 @@ export function createAdminRouter(
       userAgent: getUserAgent(req),
     });
 
+    res.status(200).json({ settings });
+  }));
+
+  // ===== Phase 10a: Admin AI Providers (strict presets, encrypted keys, last 4 chars only) =====
+  const providerTypeSchema = z.enum(['gemini', 'huggingface', 'groq', 'openrouter']);
+  const createAiProviderSchema = z.object({
+    name: z.string().trim().min(1, 'Provider name is required.').max(80),
+    providerType: providerTypeSchema,
+    model: z.string().trim().min(1, 'Model name is required.').max(120),
+    apiKey: z.string().trim().min(6, 'API key looks too short.').max(400),
+    isEnabled: z.boolean().optional().default(true),
+    supportsVision: z.boolean().optional().default(false),
+    priority: z.coerce.number().int().min(1).max(9999).optional().default(100),
+  });
+
+  const updateAiProviderSchema = z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    model: z.string().trim().min(1).max(120).optional(),
+    apiKey: z.string().trim().min(6).max(400).optional(),
+    isEnabled: z.boolean().optional(),
+    supportsVision: z.boolean().optional(),
+    priority: z.coerce.number().int().min(1).max(9999).optional(),
+  });
+
+  const aiSettingsUpdateSchema = z.object({
+    dailyMessageLimit: z.coerce.number().int().min(1).max(500).optional(),
+    envGeminiEnabled: z.boolean().optional(),
+    envGeminiModel: z.string().trim().min(1).max(120).optional(),
+    envGeminiPriority: z.coerce.number().int().min(1).max(9999).optional(),
+  });
+
+  router.get('/ai/providers', asyncHandler(async (_req, res) => {
+    const data = await listAiProvidersForAdmin(pool, aiEnv);
+    res.status(200).json({
+      ...data,
+      presets: Object.values(AI_PROVIDER_PRESETS),
+    });
+  }));
+
+  router.post('/ai/providers', asyncHandler(async (req, res) => {
+    const parsed = createAiProviderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid AI provider configuration.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const provider = await createAiProvider(
+        pool,
+        {
+          ...parsed.data,
+          createdBy: req.auth!.user.id,
+        },
+        aiEnv,
+      );
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.ai_provider_added',
+        outcome: 'success',
+        details: {
+          providerId: provider.id,
+          name: provider.name,
+          providerType: provider.providerType,
+          model: provider.model,
+          keyLast4: provider.keyLast4,
+          priority: provider.priority,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(201).json({ provider });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to save AI provider.',
+        code: 'AI_CONFIG_ERROR',
+      });
+    }
+  }));
+
+  router.put('/ai/providers/:id', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid provider ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = updateAiProviderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid AI provider update.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const provider = await updateAiProvider(pool, idCheck.data, parsed.data, aiEnv);
+      if (!provider) {
+        res.status(404).json({ error: 'AI provider not found.', code: 'NOT_FOUND' });
+        return;
+      }
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.ai_provider_updated',
+        outcome: 'success',
+        details: {
+          providerId: provider.id,
+          name: provider.name,
+          model: provider.model,
+          isEnabled: provider.isEnabled,
+          priority: provider.priority,
+          supportsVision: provider.supportsVision,
+          keyRotated: Boolean(parsed.data.apiKey),
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(200).json({ provider });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update AI provider.',
+        code: 'AI_CONFIG_ERROR',
+      });
+    }
+  }));
+
+  router.delete('/ai/providers/:id', asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid provider ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const deleted = await deleteAiProvider(pool, idCheck.data);
+    if (!deleted) {
+      res.status(404).json({ error: 'AI provider not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      action: 'admin.ai_provider_removed',
+      outcome: 'success',
+      details: {
+        providerId: deleted.id,
+        name: deleted.name,
+        providerType: deleted.providerType,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+    res.status(200).json({ ok: true });
+  }));
+
+  router.post('/ai/providers/:id/test', asyncHandler(async (req, res) => {
+    const rawId = req.params.id;
+    if (rawId !== 'env-gemini' && !uuidSchema.safeParse(rawId).success) {
+      res.status(400).json({ error: 'Invalid provider ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    let resolved;
+    try {
+      resolved = await getResolvedProviderById(pool, rawId, aiEnv);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Cannot decrypt provider key.',
+        code: 'AI_CONFIG_ERROR',
+      });
+      return;
+    }
+    if (!resolved) {
+      res.status(404).json({ error: 'AI provider not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    const startedAt = Date.now();
+    try {
+      const result = await runWithProviderFallback([resolved], {
+        systemInstruction: 'Reply with the single word OK.',
+        messages: [{ role: 'user', text: 'Connection check: reply with OK.' }],
+        maxTokens: 16,
+        timeoutMs: 15_000,
+      });
+      const latencyMs = Date.now() - startedAt;
+      const msg = `Connected in ${latencyMs}ms (${result.model}).`;
+      if (resolved.source === 'db') {
+        await recordProviderTestResult(pool, resolved.id, 'ok', msg);
+      }
+      res.status(200).json({ ok: true, message: msg, latencyMs, reply: result.text.slice(0, 60) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Connection failed.';
+      if (resolved.source === 'db') {
+        await recordProviderTestResult(pool, resolved.id, 'error', msg);
+      }
+      res.status(200).json({ ok: false, message: msg });
+    }
+  }));
+
+  router.put('/ai/settings', asyncHandler(async (req, res) => {
+    const parsed = aiSettingsUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid AI settings.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const settings = await updateAiSettings(pool, req.auth!.user.id, parsed.data, aiEnv);
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      action: 'admin.ai_settings_updated',
+      outcome: 'success',
+      details: {
+        dailyMessageLimit: settings.dailyMessageLimit,
+        envGeminiEnabled: settings.envGeminiEnabled,
+        envGeminiModel: settings.envGeminiModel,
+        envGeminiPriority: settings.envGeminiPriority,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
     res.status(200).json({ settings });
   }));
 
