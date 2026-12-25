@@ -9,6 +9,8 @@ import {
   Clock,
   Coffee,
   EyeOff,
+  FileUp,
+  HelpCircle,
   Play,
   Plus,
   RefreshCw,
@@ -18,18 +20,21 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
 import type {
+  NaturalPlannerDraft,
   ParentPlannerViewDTO,
   PlannerDeadlineDTO,
   PlannerDeadlineKind,
   PlannerEnergyLevel,
   PlannerFixedCommitment,
+  PlannerInsightsDTO,
   PlannerPlanItemDTO,
   PlannerRelaxationActivity,
   StudentPlannerViewDTO,
   StudentSummary,
+  TimetableExamDraftRow,
   User,
 } from '../../types';
 
@@ -66,9 +71,10 @@ function itemTypeLabel(itemType: PlannerPlanItemDTO['itemType']): string {
 interface PlannerPanelProps {
   currentUser: User;
   onOpenFocus?: () => void;
+  onOpenQuiz?: () => void;
 }
 
-export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
+export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPanelProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warn'; text: string } | null>(null);
@@ -116,6 +122,30 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
   // New relax activity inline inputs
   const [newRelaxLabel, setNewRelaxLabel] = useState('');
   const [newRelaxMinutes, setNewRelaxMinutes] = useState(25);
+
+  // Phase 10b: Natural-language quick input ("I'm tired, test Friday")
+  const [nlText, setNlText] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlDraft, setNlDraft] = useState<NaturalPlannerDraft | null>(null);
+  const [nlProviderLabel, setNlProviderLabel] = useState<string | null>(null);
+  const [nlConfirming, setNlConfirming] = useState(false);
+
+  // Phase 10b: Cached short "why this plan" + topic suggestions
+  const [insightsLoading, setInsightsLoading] = useState(false);
+  const [insightsFallbackNote, setInsightsFallbackNote] = useState<string | null>(null);
+
+  // Phase 10b: Exam timetable reader (photo or PDF with consent gate)
+  const timetableInputRef = useRef<HTMLInputElement | null>(null);
+  const [timetableFile, setTimetableFile] = useState<File | null>(null);
+  const [timetableLoading, setTimetableLoading] = useState(false);
+  const [timetableConsentPrompt, setTimetableConsentPrompt] = useState<{
+    fileKind: 'image' | 'scanned_pdf';
+    message: string;
+  } | null>(null);
+  const [timetableDrafts, setTimetableDrafts] = useState<TimetableExamDraftRow[]>([]);
+  const [timetableProviderLabel, setTimetableProviderLabel] = useState<string | null>(null);
+  const [timetableMetaNote, setTimetableMetaNote] = useState<string | null>(null);
+  const [timetableSaving, setTimetableSaving] = useState(false);
 
   const loadPlanner = useCallback(async (studentIdOverride?: string) => {
     setLoading(true);
@@ -389,6 +419,221 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
       },
     ]);
     setNewRelaxLabel('');
+  };
+
+  // Phase 10b handlers
+  const handleParseNaturalText = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!nlText.trim()) return;
+    setNlLoading(true);
+    setNotice(null);
+    setNlDraft(null);
+    setNlProviderLabel(null);
+    try {
+      const res = await apiRequest<{
+        draft: NaturalPlannerDraft;
+        provider: { name: string; model: string; usedFallback: boolean };
+      }>('/api/planner/ai-draft', {
+        method: 'POST',
+        body: JSON.stringify({ text: nlText.trim() }),
+      });
+      setNlDraft(res.draft);
+      setNlProviderLabel(
+        `${res.provider.name} (${res.provider.model})${res.provider.usedFallback ? ' · backup' : ''}`,
+      );
+    } catch (err) {
+      setNotice({
+        tone: 'warn',
+        text: err instanceof ApiError
+          ? err.message
+          : 'Could not read that update right now. You can use the form below instead.',
+      });
+    } finally {
+      setNlLoading(false);
+    }
+  };
+
+  const handleConfirmNaturalDraft = async () => {
+    if (!nlDraft) return;
+    setNlConfirming(true);
+    setNotice(null);
+    try {
+      if (nlDraft.exams.length > 0) {
+        const validExams = nlDraft.exams.map((ex) => ({
+          courseCode: (ex.courseCode || 'GEN').trim().toUpperCase(),
+          courseName: (ex.courseName || ex.courseCode || ex.title).trim(),
+          kind: ex.kind,
+          title: ex.title.trim(),
+          dueDate: ex.dueDate,
+          notes: ex.notes?.trim() || null,
+        }));
+        await apiRequest('/api/planner/exams/batch', {
+          method: 'POST',
+          body: JSON.stringify({ exams: validExams }),
+        });
+      }
+      if (nlDraft.checkin) {
+        const nextSchool = nlDraft.checkin.isSchoolDay ?? isSchoolDay;
+        const nextReturn = nextSchool ? (nlDraft.checkin.returnTime ?? returnTime) : null;
+        const nextEnergy = nlDraft.checkin.energy ?? energy;
+        const nextHeavy = nlDraft.checkin.heavyDay ?? heavyDay;
+        await apiRequest('/api/planner/checkin', {
+          method: 'PUT',
+          body: JSON.stringify({
+            isSchoolDay: nextSchool,
+            returnTime: nextReturn,
+            energy: nextEnergy,
+            heavyDay: nextHeavy,
+          }),
+        });
+      }
+      setNlDraft(null);
+      setNlText('');
+      setNlProviderLabel(null);
+      setNotice({ tone: 'success', text: 'Confirmed and saved to your planner.' });
+      await loadPlanner();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Unable to save draft items.',
+      });
+    } finally {
+      setNlConfirming(false);
+    }
+  };
+
+  const handleFetchPlannerInsights = async (refresh = false) => {
+    setInsightsLoading(true);
+    setInsightsFallbackNote(null);
+    try {
+      const res = await apiRequest<{ insights: PlannerInsightsDTO }>('/api/planner/ai-insights', {
+        method: 'POST',
+        body: JSON.stringify({ refresh }),
+      });
+      if (res.insights.fallbackReason) {
+        setInsightsFallbackNote(res.insights.fallbackReason);
+      }
+      await loadPlanner();
+    } catch (err) {
+      setInsightsFallbackNote(
+        err instanceof ApiError ? err.message : 'AI tips unavailable — local plan still works.',
+      );
+    } finally {
+      setInsightsLoading(false);
+    }
+  };
+
+  const runTimetableUpload = async (file: File, consentConfirmed: boolean) => {
+    setTimetableLoading(true);
+    setNotice(null);
+    setTimetableConsentPrompt(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (consentConfirmed) fd.append('consentConfirmed', 'true');
+      const res = await apiRequest<{
+        requiresConsent: boolean;
+        fileKind?: 'image' | 'scanned_pdf';
+        message?: string;
+        exams?: TimetableExamDraftRow[];
+        notes?: string | null;
+        cached?: boolean;
+        redactionCount?: number;
+        provider?: { name: string; model: string; usedFallback: boolean };
+      }>('/api/planner/timetable/read', {
+        method: 'POST',
+        body: fd,
+      });
+
+      if (res.requiresConsent && res.fileKind) {
+        setTimetableConsentPrompt({
+          fileKind: res.fileKind,
+          message: res.message || 'This file may contain names. Confirm before sending to AI.',
+        });
+        return;
+      }
+
+      setTimetableDrafts(res.exams ?? []);
+      if (res.provider) {
+        setTimetableProviderLabel(
+          `${res.provider.name} (${res.provider.model})${res.provider.usedFallback ? ' · backup' : ''}`,
+        );
+      }
+      const notes: string[] = [];
+      if (res.cached) notes.push('Loaded from cache');
+      if (res.redactionCount && res.redactionCount > 0) {
+        notes.push(`${res.redactionCount} personal identifier${res.redactionCount === 1 ? '' : 's'} removed`);
+      }
+      if (res.notes) notes.push(res.notes);
+      setTimetableMetaNote(notes.join(' · ') || null);
+
+      if ((res.exams ?? []).length === 0) {
+        setNotice({ tone: 'warn', text: 'No exam rows were found in that file. Add exams manually.' });
+      } else {
+        setNotice({
+          tone: 'success',
+          text: `Found ${res.exams!.length} exam row${res.exams!.length === 1 ? '' : 's'}. Review, edit, and confirm below.`,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Unable to read timetable file.',
+      });
+    } finally {
+      setTimetableLoading(false);
+    }
+  };
+
+  const handleTimetableFileSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTimetableFile(file);
+    setTimetableDrafts([]);
+    setTimetableProviderLabel(null);
+    setTimetableMetaNote(null);
+    await runTimetableUpload(file, false);
+    if (timetableInputRef.current) timetableInputRef.current.value = '';
+  };
+
+  const handleSaveTimetableDrafts = async () => {
+    const ready = timetableDrafts.filter((d) => d.title.trim() && d.dueDate);
+    if (ready.length === 0) {
+      setNotice({ tone: 'error', text: 'Fill in a date (YYYY-MM-DD) for at least one exam before saving.' });
+      return;
+    }
+    setTimetableSaving(true);
+    setNotice(null);
+    try {
+      await apiRequest('/api/planner/exams/batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          exams: ready.map((d) => ({
+            courseCode: (d.courseCode || 'GEN').trim().toUpperCase(),
+            courseName: (d.courseName || d.courseCode || d.title).trim(),
+            kind: d.kind,
+            title: d.title.trim(),
+            dueDate: d.dueDate!,
+            notes: [d.startTime ? `Time ${d.startTime}` : '', d.venue ? `Venue ${d.venue}` : '', d.notes ?? '']
+              .filter(Boolean)
+              .join(' · ') || null,
+          })),
+        }),
+      });
+      setTimetableDrafts([]);
+      setTimetableFile(null);
+      setTimetableProviderLabel(null);
+      setTimetableMetaNote(null);
+      setNotice({ tone: 'success', text: `Saved ${ready.length} exam${ready.length === 1 ? '' : 's'} to your planner.` });
+      await loadPlanner();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Unable to save timetable exams.',
+      });
+    } finally {
+      setTimetableSaving(false);
+    }
   };
 
   if (loading && !studentView && !parentView) {
@@ -690,6 +935,95 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
 
       {activeSection === 'today' && (
         <div className="space-y-6">
+          {/* Natural-language quick input (draft only; student confirms before saving) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
+            <form onSubmit={(e) => void handleParseNaturalText(e)} className="flex flex-col gap-2 sm:flex-row">
+              <div className="min-w-0 flex-1">
+                <label htmlFor="nl-planner-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Quick note (optional AI helper)
+                </label>
+                <input
+                  id="nl-planner-input"
+                  type="text"
+                  value={nlText}
+                  onChange={(e) => setNlText(e.target.value)}
+                  maxLength={600}
+                  placeholder={`e.g. "I'm tired, heavy day, MTH202 test Friday"`}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={nlLoading || !nlText.trim()}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 self-end rounded-xl border border-[#0F2942] px-4 text-sm font-semibold text-[#0F2942] hover:bg-[#0F2942]/5 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300 dark:hover:bg-blue-500/10"
+              >
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                {nlLoading ? 'Reading...' : 'Draft update'}
+              </button>
+            </form>
+
+            {nlDraft && (
+              <div className="mt-4 space-y-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 text-xs dark:border-blue-900/50 dark:bg-blue-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    Review before saving: {nlDraft.summary}
+                  </p>
+                  {nlProviderLabel && (
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      AI answer · {nlProviderLabel}
+                    </span>
+                  )}
+                </div>
+
+                {nlDraft.checkin && (
+                  <p className="text-slate-700 dark:text-slate-300">
+                    <span className="font-semibold">Check-in:</span>{' '}
+                    {[
+                      nlDraft.checkin.energy ? `Energy ${nlDraft.checkin.energy}` : '',
+                      nlDraft.checkin.heavyDay !== null ? `Heavy day: ${nlDraft.checkin.heavyDay ? 'Yes' : 'No'}` : '',
+                      nlDraft.checkin.isSchoolDay !== null ? (nlDraft.checkin.isSchoolDay ? 'School day' : 'Free day') : '',
+                      nlDraft.checkin.returnTime ? `Return ${nlDraft.checkin.returnTime}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+
+                {nlDraft.exams.length > 0 && (
+                  <ul className="space-y-1.5">
+                    {nlDraft.exams.map((ex, idx) => (
+                      <li key={idx} className="rounded-lg bg-white p-2.5 text-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                        <span className="font-mono font-semibold text-[#0F2942] dark:text-blue-400">
+                          {ex.courseCode || 'GEN'}
+                        </span>{' '}
+                        {ex.title} ({ex.kind}) — <span className="font-semibold">{ex.dueDate}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNlDraft(null)}
+                    className="min-h-[38px] rounded-xl border border-slate-200 bg-white px-3 font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    disabled={nlConfirming}
+                    onClick={() => void handleConfirmNaturalDraft()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 font-semibold text-white disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {nlConfirming ? 'Saving...' : 'Confirm & save'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Quick 30-second Daily Check-in */}
           <form
             onSubmit={(e) => void handleSaveCheckin(e)}
@@ -852,11 +1186,62 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
                 Today&apos;s Plan
               </h2>
               {studentView.plan && (
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {studentView.plan.summaryNote}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {studentView.plan.summaryNote}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={insightsLoading}
+                    onClick={() => void handleFetchPlannerInsights(Boolean(studentView.plan?.aiWhySummary))}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    {insightsLoading
+                      ? 'Loading...'
+                      : studentView.plan.aiWhySummary
+                        ? 'Refresh AI topics'
+                        : 'Get topic hints'}
+                  </button>
+                </div>
               )}
             </div>
+
+            {studentView.plan && (studentView.plan.aiWhySummary || insightsFallbackNote) && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/70">
+                {studentView.plan.aiWhySummary && (
+                  <p className="text-slate-700 dark:text-slate-200">
+                    <span className="font-semibold">Why this plan:</span> {studentView.plan.aiWhySummary}
+                    {studentView.plan.aiProviderLabel && (
+                      <span className="ml-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        ({studentView.plan.aiProviderLabel})
+                      </span>
+                    )}
+                  </p>
+                )}
+                {insightsFallbackNote && (
+                  <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                    {insightsFallbackNote}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {studentView.weakTopics && studentView.weakTopics.length > 0 && onOpenQuiz && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                <span>
+                  {studentView.weakTopics.length} weak {studentView.weakTopics.length === 1 ? 'topic' : 'topics'} from Quiz Room fed into your study blocks.
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenQuiz}
+                  className="inline-flex items-center gap-1 font-semibold underline hover:no-underline"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  Practice in Quiz Room
+                </button>
+              </div>
+            )}
 
             {!studentView.plan ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
@@ -919,6 +1304,11 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
                             )}
                             <span>{item.title}</span>
                           </h3>
+                          {item.suggestedTopic && (
+                            <p className="mt-1 text-xs font-medium text-[#0F2942] dark:text-blue-300">
+                              Suggested topic: {item.suggestedTopic}
+                            </p>
+                          )}
                           {item.reason && (
                             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                               Why: {item.reason}
@@ -1014,6 +1404,160 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
       )}
 
       {activeSection === 'exams' && (
+        <div className="space-y-6">
+          {/* Exam Timetable Reader (Photo or PDF, consent-gated for photos/scans) */}
+          <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Read Exam Timetable (Photo or PDF)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Upload a timetable to draft exam dates. Text PDFs have names/IDs scrubbed before sending; photos ask for consent first.
+                </p>
+              </div>
+              <div>
+                <input
+                  ref={timetableInputRef}
+                  type="file"
+                  accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => void handleTimetableFileSelected(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={timetableLoading}
+                  onClick={() => timetableInputRef.current?.click()}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#0F2942] px-4 text-xs font-semibold text-[#0F2942] hover:bg-[#0F2942]/5 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300"
+                >
+                  <FileUp className="h-4 w-4" aria-hidden="true" />
+                  {timetableLoading ? 'Reading...' : 'Upload timetable'}
+                </button>
+              </div>
+            </div>
+
+            {timetableConsentPrompt && timetableFile && (
+              <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+                <p className="font-semibold">Consent required before sending this file</p>
+                <p>{timetableConsentPrompt.message}</p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimetableConsentPrompt(null);
+                      setTimetableFile(null);
+                    }}
+                    className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-3 font-medium text-amber-900 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
+                  >
+                    Cancel (add manually)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={timetableLoading}
+                    onClick={() => void runTimetableUpload(timetableFile, true)}
+                    className="min-h-[38px] rounded-xl bg-amber-800 px-4 font-semibold text-white hover:bg-amber-900 disabled:opacity-60"
+                  >
+                    I agree — read with AI
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {timetableDrafts.length > 0 && (
+              <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Edit &amp; confirm extracted exams ({timetableDrafts.length})
+                  </span>
+                  <span>
+                    {timetableProviderLabel ? `AI answer · ${timetableProviderLabel}` : ''}
+                    {timetableMetaNote ? ` · ${timetableMetaNote}` : ''}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  {timetableDrafts.map((row, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-12 dark:border-slate-800 dark:bg-slate-950/50"
+                    >
+                      <input
+                        type="text"
+                        value={row.courseCode ?? ''}
+                        onChange={(e) =>
+                          setTimetableDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, courseCode: e.target.value } : item)),
+                          )
+                        }
+                        placeholder="Code"
+                        className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={row.title}
+                        onChange={(e) =>
+                          setTimetableDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item)),
+                          )
+                        }
+                        placeholder="Title"
+                        className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs sm:col-span-4 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="date"
+                        value={row.dueDate ?? ''}
+                        onChange={(e) =>
+                          setTimetableDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, dueDate: e.target.value || null } : item)),
+                          )
+                        }
+                        className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs sm:col-span-3 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={row.venue ?? ''}
+                        onChange={(e) =>
+                          setTimetableDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, venue: e.target.value || null } : item)),
+                          )
+                        }
+                        placeholder="Venue"
+                        className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setTimetableDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                        className="flex min-h-[38px] items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 sm:col-span-1 dark:border-rose-900/60 dark:text-rose-400"
+                        aria-label="Remove row"
+                      >
+                        <X className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTimetableDrafts([])}
+                    className="min-h-[40px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    Discard list
+                  </button>
+                  <button
+                    type="button"
+                    disabled={timetableSaving}
+                    onClick={() => void handleSaveTimetableDrafts()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-xs font-semibold text-white disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {timetableSaving ? 'Saving...' : 'Save confirmed exams'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <form
             onSubmit={(e) => void handleAddExam(e)}
@@ -1234,6 +1778,7 @@ export function PlannerPanel({ currentUser, onOpenFocus }: PlannerPanelProps) {
               </ul>
             )}
           </section>
+        </div>
         </div>
       )}
 

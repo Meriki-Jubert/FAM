@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import type pg from 'pg';
 import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -9,6 +10,15 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import {
+  getAiAvailabilitySummary,
+  type AiEnvConfig,
+} from '../modules/ai/aiService.js';
+import {
+  draftPlannerFromNaturalText,
+  getCachedOrGeneratePlannerInsights,
+} from '../modules/ai/plannerAi.service.js';
+import { readExamTimetableFile } from '../modules/ai/timetableAi.service.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import { formatDoualaDateKey } from '../modules/focus/doualaTime.js';
 import {
@@ -24,6 +34,30 @@ import {
   upsertPlannerSettings,
 } from '../modules/planner/planner.service.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
+
+const MAX_TIMETABLE_BYTES = 10 * 1024 * 1024;
+const timetableUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_TIMETABLE_BYTES,
+    files: 1,
+    fields: 4,
+  },
+});
+
+function handleTimetableUpload(req: Request, res: Response, next: NextFunction): void {
+  timetableUpload.single('file')(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'Timetable file exceeds 10 MB.', code: 'FILE_TOO_LARGE' });
+      return;
+    }
+    res.status(400).json({ error: 'Invalid timetable upload request.', code: 'UPLOAD_ERROR' });
+  });
+}
 
 const uuidSchema = z.string().uuid();
 const hhmmSchema = z
@@ -98,9 +132,22 @@ const restoreSchema = z.object({
   subjectKey: z.string().trim().min(1).max(120),
 });
 
+const aiDraftSchema = z.object({
+  text: z.string().trim().min(2, 'Type a short update first.').max(600),
+});
+
+const aiInsightsSchema = z.object({
+  refresh: z.boolean().optional().default(false),
+});
+
+const batchCreateExamsSchema = z.object({
+  exams: z.array(createDeadlineSchema).min(1).max(40),
+});
+
 export function createPlannerRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
+  aiEnv: AiEnvConfig = {},
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
@@ -395,6 +442,163 @@ export function createPlannerRouter(
     const planDate = formatDoualaDateKey(Date.now());
     await restoreSuppressedSubject(pool, req.auth!.user.id, parsed.data.subjectKey, planDate);
     res.status(200).json({ ok: true });
+  }));
+
+  // ===== Phase 10b AI Planner Extras (strictly student-only) =====
+
+  router.get('/ai-status', requireRole(pool, 'student'), asyncHandler(async (_req, res) => {
+    const availability = await getAiAvailabilitySummary(pool, aiEnv);
+    res.status(200).json({ availability });
+  }));
+
+  // Parses natural text like "I'm tired, test Friday" into a DRAFT only — never saves automatically
+  router.post('/ai-draft', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const parsed = aiDraftSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Please enter a short message.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const studentView = await getStudentPlannerView(pool, req.auth!.user.id);
+    const result = await draftPlannerFromNaturalText(pool, req.auth!.user.id, aiEnv, parsed.data.text, {
+      todayDate: studentView.todayDate,
+      courses: studentView.courses.map((c) => ({ courseCode: c.courseCode, courseName: c.courseName })),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: req.auth!.user.id,
+      action: 'planner.ai_draft_parsed',
+      outcome: 'success',
+      details: {
+        hasCheckin: Boolean(result.draft.checkin),
+        examCount: result.draft.exams.length,
+        providerName: result.provider.name,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+    res.status(200).json({ draft: result.draft, provider: result.provider });
+  }));
+
+  // Cached short "why this plan" + suggested topic per course from notes & quiz mistakes
+  router.post('/ai-insights', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const parsed = aiInsightsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid request.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const studentView = await getStudentPlannerView(pool, req.auth!.user.id);
+    if (!studentView.plan) {
+      res.status(400).json({
+        error: "Build today's plan first before generating topic suggestions.",
+        code: 'NO_PLAN',
+      });
+      return;
+    }
+    const insights = await getCachedOrGeneratePlannerInsights(
+      pool,
+      req.auth!.user.id,
+      studentView.plan,
+      aiEnv,
+      { refresh: parsed.data.refresh },
+    );
+    res.status(200).json({ insights });
+  }));
+
+  // Exam timetable reader (PDF or photo). Photos/scanned PDFs require explicit consent first!
+  router.post(
+    '/timetable/read',
+    requireRole(pool, 'student'),
+    handleTimetableUpload,
+    asyncHandler(async (req, res) => {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Upload a PDF or image exam timetable.', code: 'MISSING_FILE' });
+        return;
+      }
+      const consentRaw = req.body?.consentConfirmed;
+      const consentConfirmed = consentRaw === true || consentRaw === 'true' || consentRaw === '1';
+      const viewer = req.auth!.user;
+      const todayDate = formatDoualaDateKey(Date.now());
+
+      const outcome = await readExamTimetableFile(pool, viewer.id, aiEnv, {
+        buffer: file.buffer,
+        originalFilename: file.originalname,
+        consentConfirmed,
+        studentNames: [viewer.displayName],
+        studentUsernames: [viewer.username],
+        todayDate,
+      });
+
+      if (!outcome.ok) {
+        res.status(outcome.status).json({ error: outcome.error, code: outcome.code });
+        return;
+      }
+      if (outcome.requiresConsent) {
+        res.status(200).json({
+          requiresConsent: true,
+          fileKind: outcome.fileKind,
+          message: outcome.message,
+        });
+        return;
+      }
+
+      await recordAuditEvent(pool, {
+        actorUserId: viewer.id,
+        targetUserId: viewer.id,
+        action: 'planner.timetable_read',
+        outcome: 'success',
+        details: {
+          examCount: outcome.exams.length,
+          cached: outcome.cached,
+          redactionCount: outcome.redactionCount,
+          providerName: outcome.provider.name,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      res.status(200).json({
+        requiresConsent: false,
+        exams: outcome.exams,
+        notes: outcome.notes,
+        cached: outcome.cached,
+        redactionCount: outcome.redactionCount,
+        provider: outcome.provider,
+      });
+    }),
+  );
+
+  // Batch save confirmed exams from the timetable reader
+  router.post('/exams/batch', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const parsed = batchCreateExamsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid exams list.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const created = [];
+    for (const item of parsed.data.exams) {
+      created.push(await createPlannerDeadline(pool, req.auth!.user.id, item));
+    }
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: req.auth!.user.id,
+      action: 'planner.timetable_imported',
+      outcome: 'success',
+      details: { count: created.length },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+    res.status(201).json({ deadlines: created });
   }));
 
   return router;

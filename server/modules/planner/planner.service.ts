@@ -56,6 +56,8 @@ export interface PlannerPlanItemDTO {
   status: PlanItemStatus;
   focusSessionId: string | null;
   respondedAt: string | null;
+  suggestedTopic?: string | null;
+  topicSource?: string | null;
 }
 
 export interface PlannerDayPlanDTO {
@@ -67,6 +69,8 @@ export interface PlannerDayPlanDTO {
   summaryNote: string;
   generatedAt: string;
   items: PlannerPlanItemDTO[];
+  aiWhySummary?: string | null;
+  aiProviderLabel?: string | null;
 }
 
 export interface PlannerAdherenceDay {
@@ -101,6 +105,7 @@ export interface StudentPlannerViewDTO {
   suppressed: SuppressedSuggestion[];
   courses: Array<{ courseCode: string; courseName: string; creditValue: number }>;
   adherence: PlannerAdherenceSummary;
+  weakTopics?: Array<{ id: string; courseCode: string; topic: string; missCount: number }>;
 }
 
 /**
@@ -558,8 +563,11 @@ async function getSavedPlanForDate(
     planned_study_minutes: number;
     summary_note: string;
     generated_at: Date;
+    ai_why_summary: string | null;
+    ai_provider_label: string | null;
   }>(
-    `SELECT id, plan_date, is_school_day, cap_minutes, planned_study_minutes, summary_note, generated_at
+    `SELECT id, plan_date, is_school_day, cap_minutes, planned_study_minutes, summary_note,
+            generated_at, ai_why_summary, ai_provider_label
      FROM planner_day_plans
      WHERE student_id = $1 AND plan_date = $2::date`,
     [studentId, planDate],
@@ -585,10 +593,12 @@ async function getSavedPlanForDate(
     status: PlanItemStatus;
     focus_session_id: string | null;
     responded_at: Date | null;
+    suggested_topic: string | null;
+    topic_source: string | null;
   }>(
     `SELECT id, plan_id, sort_order, item_type, subject_key, course_code, course_name,
             credit_value, title, start_time, end_time, duration_minutes, priority_score,
-            reason, status, focus_session_id, responded_at
+            reason, status, focus_session_id, responded_at, suggested_topic, topic_source
      FROM planner_plan_items
      WHERE plan_id = $1
      ORDER BY sort_order ASC`,
@@ -603,6 +613,8 @@ async function getSavedPlanForDate(
     plannedStudyMinutes: p.planned_study_minutes,
     summaryNote: p.summary_note,
     generatedAt: p.generated_at.toISOString(),
+    aiWhySummary: p.ai_why_summary,
+    aiProviderLabel: p.ai_provider_label,
     items: itemsRes.rows.map((i) => ({
       id: i.id,
       planId: i.plan_id,
@@ -621,6 +633,8 @@ async function getSavedPlanForDate(
       status: i.status,
       focusSessionId: i.focus_session_id,
       respondedAt: i.responded_at ? i.responded_at.toISOString() : null,
+      suggestedTopic: i.suggested_topic,
+      topicSource: i.topic_source,
     })),
   };
 }
@@ -732,13 +746,16 @@ export async function generateAndSaveTodayPlan(
 
     await client.query(
       `INSERT INTO planner_day_plans (
-         id, student_id, plan_date, is_school_day, cap_minutes, planned_study_minutes, summary_note, generated_at
-       ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, NOW())
+         id, student_id, plan_date, is_school_day, cap_minutes, planned_study_minutes,
+         summary_note, ai_why_summary, ai_provider_label, generated_at
+       ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, NULL, NULL, NOW())
        ON CONFLICT (student_id, plan_date) DO UPDATE
        SET is_school_day = EXCLUDED.is_school_day,
            cap_minutes = EXCLUDED.cap_minutes,
            planned_study_minutes = EXCLUDED.planned_study_minutes,
            summary_note = EXCLUDED.summary_note,
+           ai_why_summary = NULL,
+           ai_provider_label = NULL,
            generated_at = NOW()`,
       [
         planId,
@@ -1034,7 +1051,7 @@ export async function getStudentPlannerView(
   nowMs: number = Date.now(),
 ): Promise<StudentPlannerViewDTO> {
   const todayDate = formatDoualaDateKey(nowMs);
-  const [settings, checkin, deadlines, plan, dismissalStats, adherence, { courseInputs, courseOptions }] =
+  const [settings, checkin, deadlines, plan, dismissalStats, adherence, { courseInputs, courseOptions }, weakTopicsRes] =
     await Promise.all([
       getPlannerSettings(pool, studentId),
       getPlannerCheckin(pool, studentId, todayDate),
@@ -1043,6 +1060,14 @@ export async function getStudentPlannerView(
       getDismissalStats(pool, studentId),
       getPlannerAdherence(pool, studentId, nowMs),
       buildCourseInputsForStudent(pool, studentId, nowMs),
+      pool.query<{ id: string; course_code: string; topic: string; miss_count: number }>(
+        `SELECT id, course_code, topic, miss_count
+         FROM quiz_weak_topics
+         WHERE student_id = $1 AND resolved_at IS NULL AND miss_count > 0
+         ORDER BY miss_count DESC, last_missed_at DESC
+         LIMIT 20`,
+        [studentId],
+      ),
     ]);
 
   // Compute suppressed list using the exact same rules
@@ -1060,6 +1085,28 @@ export async function getStudentPlannerView(
     dismissalStats,
   });
 
+  // Always seed quiz weak topics onto study blocks locally even when AI is off
+  const weakTopics = weakTopicsRes.rows.map((w) => ({
+    id: w.id,
+    courseCode: w.course_code,
+    topic: w.topic,
+    missCount: w.miss_count,
+  }));
+
+  if (plan) {
+    for (const item of plan.items) {
+      if (item.itemType === 'study' && item.courseCode && !item.suggestedTopic) {
+        const match = weakTopics.find(
+          (w) => w.courseCode.toUpperCase() === item.courseCode!.toUpperCase(),
+        );
+        if (match) {
+          item.suggestedTopic = `Review: ${match.topic} (missed ${match.missCount}× in quizzes)`;
+          item.topicSource = 'local_weak_topic';
+        }
+      }
+    }
+  }
+
   return {
     studentId,
     timezone: FOCUS_TIMEZONE,
@@ -1072,6 +1119,7 @@ export async function getStudentPlannerView(
     suppressed: preview.suppressed,
     courses: courseOptions,
     adherence,
+    weakTopics,
   };
 }
 

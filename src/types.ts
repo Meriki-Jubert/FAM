@@ -853,6 +853,8 @@ export interface PlannerPlanItemDTO {
   status: PlannerItemStatus;
   focusSessionId: string | null;
   respondedAt: string | null;
+  suggestedTopic?: string | null;
+  topicSource?: string | null;
 }
 
 export interface PlannerDayPlanDTO {
@@ -864,6 +866,8 @@ export interface PlannerDayPlanDTO {
   summaryNote: string;
   generatedAt: string;
   items: PlannerPlanItemDTO[];
+  aiWhySummary?: string | null;
+  aiProviderLabel?: string | null;
 }
 
 export interface PlannerSuppressedSuggestion {
@@ -906,6 +910,7 @@ export interface StudentPlannerViewDTO {
   suppressed: PlannerSuppressedSuggestion[];
   courses: Array<{ courseCode: string; courseName: string; creditValue: number }>;
   adherence: PlannerAdherenceSummary;
+  weakTopics?: Array<{ id: string; courseCode: string; topic: string; missCount: number }>;
 }
 
 export interface ParentPlannerViewDTO {
@@ -1092,4 +1097,109 @@ export interface AiFirstExtractionMetadata {
   redactionCount: number;
   note: string | null;
 }
+
+// Phase 10b: AI Planner Extras, Quiz Room & Timetable Reader
+export interface NaturalPlannerDraft {
+  checkin: {
+    isSchoolDay: boolean | null;
+    returnTime: string | null;
+    energy: PlannerEnergyLevel | null;
+    heavyDay: boolean | null;
+  } | null;
+  exams: Array<{
+    courseCode: string | null;
+    courseName: string | null;
+    kind: PlannerDeadlineKind;
+    title: string;
+    dueDate: string;
+    notes: string | null;
+  }>;
+  summary: string;
+}
+
+export interface PlannerInsightsDTO {
+  whyPlan: string;
+  topics: Array<{
+    courseCode: string;
+    topic: string;
+    source: 'notes' | 'quiz_mistake' | 'mixed' | 'local_weak_topic';
+  }>;
+  cached: boolean;
+  usedAi: boolean;
+  providerName: string | null;
+  providerType: string | null;
+  model: string | null;
+  usedFallback: boolean;
+  fallbackReason: string | null;
+}
+
+export interface TimetableExamDraftRow {
+  courseCode: string | null;
+  courseName: string | null;
+  kind: PlannerDeadlineKind;
+  title: string;
+  dueDate: string | null;
+  startTime: string | null;
+  venue: string | null;
+  notes: string | null;
+}
+
+export type QuizMode = 'quick' | 'timed' | 'weak_topics';
+
+export interface QuizQuestionPublicDTO {
+  index: number;
+  question: string;
+  options: string[];
+  topic: string;
+  courseCode: string | null;
+}
+
+export interface QuizAnswerReviewDTO {
+  questionIndex: number;
+  question: string;
+  options: string[];
+  topic: string;
+  courseCode: string | null;
+  selectedOption: number | null;
+  correctOption: number;
+  isCorrect: boolean;
+  explanation: string;
+}
+
+export interface QuizSummaryDTO {
+  id: string;
+  title: string;
+  mode: QuizMode;
+  courseCode: string | null;
+  noteIds: string[];
+  timeLimitSeconds: number | null;
+  status: 'in_progress' | 'completed';
+  score: number | null;
+  totalQuestions: number;
+  durationSeconds: number | null;
+  weakTopics: string[];
+  providerName: string | null;
+  providerType: string | null;
+  model: string | null;
+  usedFallback: boolean;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface QuizDetailDTO extends QuizSummaryDTO {
+  questions: QuizQuestionPublicDTO[];
+  answers: QuizAnswerReviewDTO[];
+}
+
+export interface QuizWeakTopicDTO {
+  id: string;
+  courseCode: string;
+  topic: string;
+  missCount: number;
+  attemptCount: number;
+  lastExplanation: string | null;
+  lastMissedAt: string;
+  resolvedAt: string | null;
+}
+
 

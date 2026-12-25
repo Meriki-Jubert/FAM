@@ -104,6 +104,11 @@ const ACTION_LABELS: Record<string, string> = {
   'ai.tutor_reply': 'AI tutor answered',
   'ai.parent_reply': 'AI parent companion answered',
   'ai.chat_deleted': 'AI chat deleted',
+  'planner.ai_draft_parsed': 'Planner quick update parsed',
+  'planner.timetable_read': 'Exam timetable read',
+  'planner.timetable_imported': 'Timetable exams saved',
+  'quiz.generated': 'Practice quiz generated',
+  'quiz.submitted': 'Practice quiz submitted',
 };
 
 export function formatAuditAction(action: string): string {

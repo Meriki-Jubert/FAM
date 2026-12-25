@@ -2,6 +2,7 @@ import {
   BookOpenCheck,
   CalendarClock,
   FileText,
+  HelpCircle,
   History,
   Home,
   Link2,
@@ -33,6 +34,7 @@ import { NotificationsMenu } from './components/NotificationsMenu';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PlannerPanel } from './components/planner/PlannerPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { QuizRoomPanel } from './components/quiz/QuizRoomPanel';
 import { ResultAuditLogPanel } from './components/results/ResultAuditLogPanel';
 import { ResultsPanel } from './components/results/ResultsPanel';
 import { RoleDashboard } from './components/RoleDashboard';
@@ -51,6 +53,7 @@ type AppTab =
   | 'focus'
   | 'league'
   | 'planner'
+  | 'quiz'
   | 'wrapped'
   | 'tools'
   | 'ai'
@@ -241,6 +244,7 @@ export default function App() {
             { id: 'focus', label: 'Focus', Icon: Timer },
             { id: 'league', label: 'League', Icon: Trophy },
             { id: 'planner', label: 'Planner', Icon: CalendarClock },
+            { id: 'quiz', label: 'Quiz Room', Icon: HelpCircle },
             { id: 'wrapped', label: 'Wrapped', Icon: BookOpenCheck },
             { id: 'tools', label: 'Tools', Icon: Wrench },
             { id: 'ai', label: 'AI Tutor', Icon: Sparkles },
@@ -273,7 +277,7 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools', 'ai'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'quiz', 'wrapped', 'tools', 'ai'] },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -497,13 +501,16 @@ export default function App() {
               (activeTab === 'focus' ||
                 activeTab === 'league' ||
                 activeTab === 'planner' ||
+                activeTab === 'quiz' ||
                 activeTab === 'wrapped' ||
                 activeTab === 'tools' ||
                 activeTab === 'ai') && (
                 <div
-                  className="mb-5 grid grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className={`mb-5 grid gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900 ${
+                    user.role === 'student' ? 'grid-cols-4 sm:grid-cols-7' : 'grid-cols-6'
+                  }`}
                   role="tablist"
-                  aria-label="Focus, League, Planner, Wrapped, Tools, and AI"
+                  aria-label="Study sections"
                 >
                   <button
                     type="button"
@@ -544,6 +551,21 @@ export default function App() {
                   >
                     Planner
                   </button>
+                  {user.role === 'student' && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'quiz'}
+                      onClick={() => setActiveTab('quiz')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
+                        activeTab === 'quiz'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Quiz
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="tab"
@@ -675,7 +697,18 @@ export default function App() {
             {activeTab === 'league' && <LeaguePanel currentUser={user} />}
 
             {activeTab === 'planner' && (
-              <PlannerPanel currentUser={user} onOpenFocus={() => setActiveTab('focus')} />
+              <PlannerPanel
+                currentUser={user}
+                onOpenFocus={() => setActiveTab('focus')}
+                onOpenQuiz={() => setActiveTab('quiz')}
+              />
+            )}
+
+            {activeTab === 'quiz' && user.role === 'student' && (
+              <QuizRoomPanel
+                onOpenPlanner={() => setActiveTab('planner')}
+                onOpenTutor={() => setActiveTab('ai')}
+              />
             )}
 
             {activeTab === 'wrapped' && <WrappedPanel currentUser={user} />}

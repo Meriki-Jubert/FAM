@@ -102,7 +102,7 @@ if (!testDatabaseUrl) {
 
       pool = new pg.Pool({ connectionString: testDatabaseUrl });
       await pool.query(
-        'DROP TABLE IF EXISTS ai_messages, ai_conversations, ai_study_notes, ai_usage_daily, ai_user_preferences, ai_settings, ai_providers, semester_wrapped_periods, planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
+        'DROP TABLE IF EXISTS quiz_weak_topics, quiz_answers, quiz_sessions, ai_result_cache, ai_messages, ai_conversations, ai_study_notes, ai_usage_daily, ai_user_preferences, ai_settings, ai_providers, semester_wrapped_periods, planner_item_events, planner_plan_items, planner_day_plans, planner_deadlines, planner_checkins, planner_settings, tool_student_storage, tool_versions, tools, notifications, result_comments, league_weekly_champions, league_family_goal, focus_session_segments, focus_excluded_courses, focus_sessions, focus_goals, focus_courses, resit_statuses, app_settings, result_grades, result_documents, academic_results, student_grading_scales, grading_scales, audit_logs, sessions, parent_student_links, users, schema_migrations CASCADE',
       );
       await runMigrations(pool);
       await ensureInitialAdmin(pool, {
@@ -1414,6 +1414,49 @@ if (!testDatabaseUrl) {
       );
       // Parents cannot upload student study notes
       assert.equal((await api('/api/ai/notes', { cookie: parentCookie })).status, 403);
+
+      // Phase 10b checks: Quiz Room and AI planner/timetable routes are strictly student-only
+      assert.equal((await api('/api/quiz', { cookie: parentCookie })).status, 403);
+      assert.equal((await api('/api/quiz', { cookie: adminCookie })).status, 403);
+      assert.equal((await api('/api/quiz', { cookie: studentCookie })).status, 200);
+
+      assert.equal(
+        (await api('/api/planner/ai-draft', {
+          method: 'POST',
+          cookie: parentCookie,
+          body: { text: "I'm tired, test Friday" },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/planner/ai-insights', {
+          method: 'POST',
+          cookie: parentCookie,
+          body: { refresh: false },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/planner/exams/batch', {
+          method: 'POST',
+          cookie: parentCookie,
+          body: { exams: [] },
+        })).status,
+        403,
+      );
+      assert.equal(
+        (await api('/api/planner/timetable/read', {
+          method: 'POST',
+          cookie: parentCookie,
+        })).status,
+        403,
+      );
+
+      // Parent planner view must never leak student check-ins or private AI summaries/topics
+      const parentPlannerAfter = await api(`/api/planner?studentId=${p2StudentId}`, { cookie: parentCookie });
+      assert.equal(parentPlannerAfter.status, 200);
+      assert.equal('checkin' in (parentPlannerAfter.json.parentView as Record<string, unknown>), false);
+      assert.equal('weakTopics' in (parentPlannerAfter.json.parentView as Record<string, unknown>), false);
     });
 
     it('rate limits repeated failed login attempts', async () => {
