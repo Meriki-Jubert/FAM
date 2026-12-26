@@ -294,14 +294,14 @@ export default function App() {
 
       <div className="flex flex-1">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white lg:dark:border-slate-800 lg:dark:bg-slate-900">
+        <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:self-start lg:border-r lg:border-slate-200 lg:bg-white lg:dark:border-slate-800 lg:dark:bg-slate-900">
           <div className="flex h-16 items-center border-b border-slate-100 px-6 dark:border-slate-800">
             <span className="text-lg font-bold tracking-tight text-[#0F2942] dark:text-slate-100">
               FAMS
             </span>
           </div>
 
-          <nav className="flex-1 space-y-1 p-4" aria-label="Main navigation">
+          <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto p-4" aria-label="Main navigation">
             {desktopNavItems.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               return (
