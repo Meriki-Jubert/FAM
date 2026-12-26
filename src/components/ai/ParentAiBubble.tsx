@@ -113,7 +113,10 @@ export function ParentAiBubble({ currentUser }: ParentAiBubbleProps) {
 
   useEffect(() => {
     if (isOpen) {
-      endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      const list = endRef.current?.closest('.overflow-y-auto');
+    // Scroll only the chat list, so the page stays put
+    if (list && list.scrollHeight > list.clientHeight) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
+    else endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [messages, isOpen]);
 
@@ -346,7 +349,7 @@ export function ParentAiBubble({ currentUser }: ParentAiBubbleProps) {
           )}
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
             {loading && !hasLoadedOnce ? (
               <div className="space-y-2 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 Loading your chats...

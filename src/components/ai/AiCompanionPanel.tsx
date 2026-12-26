@@ -123,7 +123,10 @@ export function AiCompanionPanel({ currentUser }: AiCompanionPanelProps) {
   }, [activeConvId, loadMessages]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const list = endRef.current?.closest('.overflow-y-auto');
+    // Scroll only the chat list, so the page stays put
+    if (list && list.scrollHeight > list.clientHeight) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
+    else endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
   const handleAcknowledgeNotice = async () => {
@@ -522,7 +525,7 @@ export function AiCompanionPanel({ currentUser }: AiCompanionPanelProps) {
         </aside>
 
         {/* Main Chat Area */}
-        <section className="flex min-h-[540px] flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <section className="flex min-h-[540px] flex-col lg:h-[calc(100dvh-7rem)] lg:min-h-[420px] rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           {isStudent && (
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
               {TUTOR_MODES.map((m) => (
@@ -549,7 +552,7 @@ export function AiCompanionPanel({ currentUser }: AiCompanionPanelProps) {
           )}
 
           {/* Messages */}
-          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
             {messages.length === 0 ? (
               <div className="flex h-full min-h-[260px] flex-col items-center justify-center text-center">
                 <Sparkles className="mb-3 h-8 w-8 text-indigo-500" aria-hidden="true" />
