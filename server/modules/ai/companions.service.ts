@@ -6,6 +6,7 @@ import { buildParentChildDashboardCards } from '../dashboard/parentDashboard.ser
 import { getParentPlannerView } from '../planner/planner.service.js';
 import type { StorageHandle } from '../results/storage.js';
 import type { StudentSummary } from '../users/users.service.js';
+import { anonymizeParentText, buildChildAliases } from './parentAnonymizer.js';
 import {
   buildAnonymizedParentContext,
   wrapUntrustedDocumentText,
@@ -487,12 +488,15 @@ export async function buildParentCompanionContext(
   systemInstruction: string;
 }> {
   const cards = await buildParentChildDashboardCards(pool, linkedStudents);
+  const aliases = buildChildAliases(linkedStudents);
+  const aliasByStudentId = new Map(aliases.map((a) => [a.studentId, a]));
   const snapshots: AnonymousChildSnapshot[] = [];
   const legend: ParentAliasLegendItem[] = [];
 
   for (let i = 0; i < cards.length; i += 1) {
     const card = cards[i];
-    const label = `Child ${i + 1}`;
+    const alias = aliasByStudentId.get(card.studentId);
+    const label = alias ? alias.label : `Child ${i + 1}`;
     legend.push({
       label,
       studentId: card.studentId,
@@ -503,8 +507,8 @@ export async function buildParentCompanionContext(
     const upcomingDeadlines = plannerView.deadlines
       .slice(0, 6)
       .map((d) => ({
-        courseCode: d.courseCode,
-        title: d.title,
+        courseCode: anonymizeParentText(d.courseCode, aliases),
+        title: anonymizeParentText(d.title, aliases),
         kind: d.kind,
         dueDate: d.dueDate,
       }));
@@ -517,11 +521,11 @@ export async function buildParentCompanionContext(
       hoursThisWeek: Number(card.study.weekHours.toFixed(1)),
       weeklyTargetHours: card.study.weeklyTargetHours,
       streakDays: card.streak.currentStreak,
-      weakCourses: card.weakCourses.map((w) => `${w.courseCode} (${w.grade})`),
+      weakCourses: card.weakCourses.map((w) => anonymizeParentText(`${w.courseCode} (${w.grade})`, aliases)),
       upcomingDeadlines,
       studyingNowCourse:
         card.liveStatus.status === 'studying' && card.liveStatus.courseCode
-          ? card.liveStatus.courseCode
+          ? anonymizeParentText(card.liveStatus.courseCode, aliases)
           : null,
       planFollowedSummary:
         plannerView.adherence.daysPlannedCount > 0

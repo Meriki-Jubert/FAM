@@ -474,6 +474,129 @@ export async function runWithProviderFallback(
   throw new Error(`All enabled AI providers failed. ${summary}`);
 }
 
+export interface AiJsonFallbackResult<T> extends AiFallbackResult {
+  data: T;
+  retriedSameProvider: boolean;
+}
+
+/**
+ * Priority-order JSON executor with single same-provider retry on invalid/malformed output.
+ * - Transport/rate-limit/timeout errors move immediately to the next enabled provider.
+ * - Invalid JSON or schema validation errors retry the SAME provider once with the exact error,
+ *   then move to the next enabled provider if it still fails.
+ * - Error messages always name the provider(s) and model(s) that failed.
+ */
+export async function runJsonWithRetryAndFallback<T>(
+  providers: ResolvedAiProvider[],
+  req: AiGenerateRequest,
+  validate: (rawText: string) => T,
+  options: {
+    requireVision?: boolean;
+    requirePdf?: boolean;
+    adapters?: Record<AiProviderType, AiProviderAdapter>;
+  } = {},
+): Promise<AiJsonFallbackResult<T>> {
+  const adapters = options.adapters ?? getDefaultAdapters();
+  const candidates = providers
+    .slice()
+    .sort((a, b) => a.priority - b.priority)
+    .filter((p) => {
+      if (options.requireVision && !p.supportsVision) return false;
+      if (options.requirePdf && p.providerType !== 'gemini') return false;
+      return true;
+    });
+
+  if (candidates.length === 0) {
+    if (options.requireVision) {
+      throw new Error('No vision-capable AI provider is enabled right now.');
+    }
+    if (options.requirePdf) {
+      throw new Error('No Gemini PDF-capable AI provider is enabled for scanned documents.');
+    }
+    throw new Error('No AI providers are enabled on this server.');
+  }
+
+  const attempts: AiFallbackAttempt[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    const adapter = adapters[candidate.providerType];
+    let currentReq: AiGenerateRequest = { ...req, expectJson: true };
+
+    for (let retryAttempt = 0; retryAttempt < 2; retryAttempt += 1) {
+      let responseText: string;
+      try {
+        const response = await adapter.generate(candidate, currentReq);
+        responseText = response.text;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        attempts.push({
+          providerName: candidate.name,
+          providerType: candidate.providerType,
+          model: candidate.model,
+          ok: false,
+          error: message,
+        });
+        break;
+      }
+
+      try {
+        const data = validate(responseText);
+        attempts.push({
+          providerName: candidate.name,
+          providerType: candidate.providerType,
+          model: candidate.model,
+          ok: true,
+        });
+        return {
+          data,
+          text: responseText,
+          providerId: candidate.id,
+          providerName: candidate.name,
+          providerType: candidate.providerType,
+          model: candidate.model,
+          usedFallback: i > 0,
+          retriedSameProvider: retryAttempt > 0,
+          attempts,
+        };
+      } catch (err) {
+        const validationMessage = err instanceof Error ? err.message : String(err);
+        if (retryAttempt === 0) {
+          currentReq = {
+            ...req,
+            expectJson: true,
+            messages: [
+              ...req.messages,
+              { role: 'assistant', text: responseText.slice(0, 3000) },
+              {
+                role: 'user',
+                text: `Your previous reply did not match the required JSON format. Error: ${validationMessage}. Reply again with ONLY the corrected raw JSON matching the exact example shape. Do not include markdown fences or extra commentary.`,
+              },
+            ],
+          };
+          continue;
+        }
+        attempts.push({
+          providerName: candidate.name,
+          providerType: candidate.providerType,
+          model: candidate.model,
+          ok: false,
+          error: `Invalid JSON after retry: ${validationMessage}`,
+        });
+      }
+    }
+  }
+
+  const summary = attempts
+    .filter((a) => !a.ok)
+    .map((a) => `${a.providerName} (${a.model}): ${a.error ?? 'failed'}`)
+    .join(' | ');
+  throw new Error(
+    candidates.length === 1
+      ? `AI provider failed — ${summary}`
+      : `All enabled AI providers failed. ${summary}`,
+  );
+}
+
 export async function getUserAiUsage(
   pool: pg.Pool,
   userId: string,

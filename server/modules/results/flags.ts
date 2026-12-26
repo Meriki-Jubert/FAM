@@ -2,7 +2,8 @@ export type FlagCode =
   | 'CA_EXAM_MISMATCH'
   | 'GPA_MISMATCH'
   | 'MISSING_FIELDS'
-  | 'EXAM_ZERO';
+  | 'EXAM_ZERO'
+  | 'DUPLICATE_COURSE';
 
 export type FlagSeverity = 'warning' | 'error';
 

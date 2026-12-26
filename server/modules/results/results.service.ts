@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { PublicUser } from '../../types.js';
 import {
+  findConflictingCourseRow,
+  findDuplicateCourseRows,
+  formatDuplicateVerifyError,
+} from './duplicateCourses.js';
+import {
   computeGpaMismatchFlag,
   computeGradeFlags,
   normalizeGradePointMap,
@@ -669,6 +674,17 @@ export async function getResultDetail(
     };
   });
 
+  // Non-destructively flag duplicate course codes already present in stored rows
+  const duplicateInfo = findDuplicateCourseRows(grades);
+  duplicateInfo.rowMessages.forEach((message, idx) => {
+    grades[idx].flags.push({
+      code: 'DUPLICATE_COURSE',
+      severity: 'error',
+      field: 'courseCode',
+      message,
+    });
+  });
+
   // Live GPA recomputation when grading scale provides grade points (e.g. UB /4.0)
   const gpaCalc = recomputeWeightedGpa(
     grades.map((g) => ({ creditValue: g.creditValue, grade: g.grade })),
@@ -688,7 +704,7 @@ export async function getResultDetail(
     for (const f of g.flags) {
       resultFlags.push({
         ...f,
-        message: `${g.courseCode}: ${f.message}`,
+        message: f.code === 'DUPLICATE_COURSE' ? f.message : `${g.courseCode}: ${f.message}`,
       });
     }
   }
@@ -944,8 +960,12 @@ export async function addGradeEntry(
     mark: number | null;
     grade: string;
   },
-): Promise<{ grade: ResultGradeRecord; wasVerified: boolean }> {
+): Promise<
+  | { ok: true; grade: ResultGradeRecord; wasVerified: boolean }
+  | { ok: false; code: 'DUPLICATE_COURSE'; error: string }
+> {
   const id = crypto.randomUUID();
+  const normalizedCode = input.courseCode.trim().toUpperCase();
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -955,6 +975,26 @@ export async function addGradeEntry(
     );
     if (!rRes.rows[0]) throw new Error('RESULT_NOT_FOUND');
     const wasVerified = rRes.rows[0].status === 'verified';
+
+    const existingCodesRes = await client.query<{ id: string; course_code: string }>(
+      `SELECT id, course_code
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
+      [resultId],
+    );
+    const conflict = findConflictingCourseRow(
+      existingCodesRes.rows.map((r) => ({ id: r.id, courseCode: r.course_code })),
+      normalizedCode,
+    );
+    if (conflict) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'DUPLICATE_COURSE',
+        error: `Duplicate course code ${conflict.normalizedCode}: already entered on row ${conflict.rowNumber}.`,
+      };
+    }
 
     const orderRes = await client.query<{ next_order: number }>(
       'SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS next_order FROM result_grades WHERE result_id = $1',
@@ -983,7 +1023,7 @@ export async function addGradeEntry(
       [
         id,
         resultId,
-        input.courseCode.trim().toUpperCase(),
+        normalizedCode,
         input.courseName.trim(),
         input.creditValue,
         input.caMark ?? null,
@@ -1003,6 +1043,7 @@ export async function addGradeEntry(
 
     await client.query('COMMIT');
     return {
+      ok: true,
       wasVerified,
       grade: mapGradeRow(gRes.rows[0]),
     };
@@ -1027,11 +1068,16 @@ export async function updateGradeEntry(
     mark: number | null;
     grade: string;
   },
-): Promise<{
-  oldValues: ResultGradeRecord;
-  newValues: ResultGradeRecord;
-  wasVerified: boolean;
-} | null> {
+): Promise<
+  | {
+      ok: true;
+      oldValues: ResultGradeRecord;
+      newValues: ResultGradeRecord;
+      wasVerified: boolean;
+    }
+  | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
+> {
+  const normalizedCode = input.courseCode.trim().toUpperCase();
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1041,7 +1087,7 @@ export async function updateGradeEntry(
     );
     if (!rRes.rows[0]) {
       await client.query('ROLLBACK');
-      return null;
+      return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
     const wasVerified = rRes.rows[0].status === 'verified';
 
@@ -1069,7 +1115,28 @@ export async function updateGradeEntry(
     const oldRow = oldRes.rows[0];
     if (!oldRow) {
       await client.query('ROLLBACK');
-      return null;
+      return { ok: false, code: 'NOT_FOUND', error: 'Grade entry not found.' };
+    }
+
+    const existingCodesRes = await client.query<{ id: string; course_code: string }>(
+      `SELECT id, course_code
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
+      [resultId],
+    );
+    const conflict = findConflictingCourseRow(
+      existingCodesRes.rows.map((r) => ({ id: r.id, courseCode: r.course_code })),
+      normalizedCode,
+      gradeId,
+    );
+    if (conflict) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'DUPLICATE_COURSE',
+        error: `Duplicate course code ${conflict.normalizedCode}: already entered on row ${conflict.rowNumber}.`,
+      };
     }
 
     const newRes = await client.query<typeof oldRow>(
@@ -1088,7 +1155,7 @@ export async function updateGradeEntry(
       [
         gradeId,
         resultId,
-        input.courseCode.trim().toUpperCase(),
+        normalizedCode,
         input.courseName.trim(),
         input.creditValue,
         input.caMark ?? null,
@@ -1108,6 +1175,7 @@ export async function updateGradeEntry(
 
     await client.query('COMMIT');
     return {
+      ok: true,
       oldValues: mapGradeRow(oldRow),
       newValues: mapGradeRow(newRow),
       wasVerified,
@@ -1190,7 +1258,7 @@ export async function verifyResult(
   verifiedBy: string,
 ): Promise<
   | { ok: true; verifiedAt: string; gradeCount: number }
-  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES'; error: string }
+  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES' | 'DUPLICATE_COURSE'; error: string }
 > {
   const client = await pool.connect();
   try {
@@ -1204,17 +1272,32 @@ export async function verifyResult(
       return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
 
-    const gCountRes = await client.query<{ count: string }>(
-      'SELECT COUNT(*)::text AS count FROM result_grades WHERE result_id = $1',
+    const gRowsRes = await client.query<{ course_code: string }>(
+      `SELECT course_code
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
       [resultId],
     );
-    const gradeCount = Number.parseInt(gCountRes.rows[0]?.count ?? '0', 10);
+    const gradeCount = gRowsRes.rows.length;
     if (gradeCount === 0) {
       await client.query('ROLLBACK');
       return {
         ok: false,
         code: 'NO_GRADES',
         error: 'Add at least one course grade before verifying this result.',
+      };
+    }
+
+    const duplicates = findDuplicateCourseRows(
+      gRowsRes.rows.map((r) => ({ courseCode: r.course_code })),
+    );
+    if (duplicates.groups.length > 0) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'DUPLICATE_COURSE',
+        error: formatDuplicateVerifyError(duplicates.groups),
       };
     }
 

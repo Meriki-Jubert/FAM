@@ -92,11 +92,42 @@ export function ResultDetailView({
   const [deleteGradeTarget, setDeleteGradeTarget] = useState<ResultGrade | null>(null);
   const [deletingGrade, setDeletingGrade] = useState(false);
 
+  const normalizeCode = (code: string | null | undefined) => (code ?? '').trim().toUpperCase();
+
+  const getExtractedDuplicateMap = (detail: AcademicResultDetail): Map<number, string> => {
+    const rows = detail.extractionSummary?.rows ?? [];
+    const savedByCode = new Map<string, number>();
+    detail.grades.forEach((g, idx) => {
+      const code = normalizeCode(g.courseCode);
+      if (code && !savedByCode.has(code)) savedByCode.set(code, idx + 1);
+    });
+
+    const firstExtractedByCode = new Map<string, number>();
+    const warnings = new Map<number, string>();
+    rows.forEach((row, idx) => {
+      const code = normalizeCode(row.courseCode);
+      if (!code) return;
+      const savedRow = savedByCode.get(code);
+      if (savedRow !== undefined) {
+        warnings.set(idx, `Duplicate: ${code} is already saved on row ${savedRow}.`);
+        return;
+      }
+      const earlierIdx = firstExtractedByCode.get(code);
+      if (earlierIdx !== undefined) {
+        warnings.set(idx, `Duplicate of extracted row ${earlierIdx + 1} (${code}).`);
+      } else {
+        firstExtractedByCode.set(code, idx);
+      }
+    });
+    return warnings;
+  };
+
   const syncSelectedExtracted = (detail: AcademicResultDetail) => {
     const rows = detail.extractionSummary?.rows ?? [];
+    const dupMap = getExtractedDuplicateMap(detail);
     const next: Record<number, boolean> = {};
     rows.forEach((row, idx) => {
-      if (row.courseCode && row.courseName && row.creditValue !== null && row.grade) {
+      if (row.courseCode && row.courseName && row.creditValue !== null && row.grade && !dupMap.has(idx)) {
         next[idx] = true;
       }
     });
@@ -374,22 +405,35 @@ export function ResultDetailView({
   const handleImportSelectedRows = async () => {
     if (!result) return;
     const rows = result.extractionSummary?.rows ?? [];
-    const targets = rows.filter((_, idx) => selectedExtracted[idx]);
-    if (targets.length === 0) {
+    const selectedEntries = rows
+      .map((row, idx) => ({ row, idx }))
+      .filter(({ idx }) => selectedExtracted[idx]);
+    if (selectedEntries.length === 0) {
       setError('Select at least one extracted row to import.');
       return;
     }
 
+    const dupMap = getExtractedDuplicateMap(result);
     setImportingSelected(true);
     setError(null);
     setFeedback(null);
     let imported = 0;
     const failures: string[] = [];
+    const importedCodes = new Map<string, number>();
     let latest: AcademicResultDetail | null = null;
 
-    for (const row of targets) {
+    for (const { row, idx } of selectedEntries) {
+      const code = normalizeCode(row.courseCode);
+      if (dupMap.has(idx)) {
+        failures.push(`Row ${idx + 1} (${code || 'unknown'}): ${dupMap.get(idx)}`);
+        continue;
+      }
+      if (code && importedCodes.has(code)) {
+        failures.push(`Row ${idx + 1} (${code}): duplicates extracted row ${importedCodes.get(code)! + 1}.`);
+        continue;
+      }
       if (!row.courseCode || !row.courseName || row.creditValue === null || !row.grade) {
-        failures.push(`${row.courseCode ?? 'Row'}: missing required fields (load into form to complete)`);
+        failures.push(`Row ${idx + 1} (${row.courseCode ?? 'Row'}): missing required fields (load into form to complete)`);
         continue;
       }
       try {
@@ -409,16 +453,18 @@ export function ResultDetailView({
           },
         );
         latest = res.result;
+        if (code) importedCodes.set(code, idx);
         imported += 1;
       } catch (err) {
         failures.push(
-          `${row.courseCode}: ${err instanceof ApiError ? err.message : 'failed to save'}`,
+          `Row ${idx + 1} (${row.courseCode}): ${err instanceof ApiError ? err.message : 'failed to save'}`,
         );
       }
     }
 
     if (latest) {
       setResult(latest);
+      syncSelectedExtracted(latest);
       onChanged();
     }
     if (imported > 0) {
@@ -655,22 +701,36 @@ export function ResultDetailView({
                 {formatTimestamp(result.verifiedAt)}
               </p>
             )}
-            {canMutate && result.status !== 'verified' && (
-              <button
-                type="button"
-                disabled={verifying || result.grades.length === 0}
-                onClick={() => void handleVerify()}
-                title={
-                  result.grades.length === 0
-                    ? 'Add at least one course grade before verifying'
-                    : undefined
-                }
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-              >
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                {verifying ? 'Verifying...' : 'Verify grades'}
-              </button>
-            )}
+            {canMutate && result.status !== 'verified' && (() => {
+              const hasDuplicateGrades = result.grades.some((g) =>
+                g.flags?.some((f) => f.code === 'DUPLICATE_COURSE'),
+              );
+              return (
+                <div className="flex flex-col items-start gap-1 sm:items-end">
+                  <button
+                    type="button"
+                    disabled={verifying || result.grades.length === 0 || hasDuplicateGrades}
+                    onClick={() => void handleVerify()}
+                    title={
+                      result.grades.length === 0
+                        ? 'Add at least one course grade before verifying'
+                        : hasDuplicateGrades
+                          ? 'Fix duplicate course codes before verifying'
+                          : undefined
+                    }
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    {verifying ? 'Verifying...' : 'Verify grades'}
+                  </button>
+                  {hasDuplicateGrades && (
+                    <span className="text-[11px] font-medium text-red-700 dark:text-red-400">
+                      Remove duplicate course rows before verifying.
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </section>
@@ -991,47 +1051,61 @@ export function ResultDetailView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {result.extractionSummary.rows.map((row, idx) => (
-                      <tr key={`${row.courseCode ?? 'row'}-${idx}`} className="align-top">
-                        {canMutate && (
-                          <td className="px-3 py-2.5">
-                            <input
-                              type="checkbox"
-                              aria-label={`Select ${row.courseCode ?? `row ${idx + 1}`}`}
-                              checked={Boolean(selectedExtracted[idx])}
-                              onChange={(e) =>
-                                setSelectedExtracted((prev) => ({
-                                  ...prev,
-                                  [idx]: e.target.checked,
-                                }))
-                              }
-                              className="h-4 w-4 rounded border-slate-300"
-                            />
-                          </td>
-                        )}
-                        <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {row.courseCode ?? '—'}
-                        </td>
-                        <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
-                          <div>{row.courseName ?? '—'}</div>
-                          {row.flags.length > 0 && (
-                            <div className="mt-1 space-y-1">
-                              {row.flags.map((f, fi) => (
-                                <p
-                                  key={`${f.code}-${fi}`}
-                                  className={`flex items-start gap-1 text-[11px] font-medium ${
-                                    f.severity === 'error'
-                                      ? 'text-red-700 dark:text-red-400'
-                                      : 'text-amber-700 dark:text-amber-400'
-                                  }`}
-                                >
+                    {(() => {
+                      const extractedDupMap = getExtractedDuplicateMap(result);
+                      return result.extractionSummary.rows.map((row, idx) => {
+                        const dupMsg = extractedDupMap.get(idx);
+                        return (
+                          <tr
+                            key={`${row.courseCode ?? 'row'}-${idx}`}
+                            className={`align-top ${dupMsg ? 'bg-red-50/40 dark:bg-red-950/20' : ''}`}
+                          >
+                            {canMutate && (
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${row.courseCode ?? `row ${idx + 1}`}`}
+                                  checked={Boolean(selectedExtracted[idx])}
+                                  onChange={(e) =>
+                                    setSelectedExtracted((prev) => ({
+                                      ...prev,
+                                      [idx]: e.target.checked,
+                                    }))
+                                  }
+                                  className="h-4 w-4 rounded border-slate-300"
+                                />
+                              </td>
+                            )}
+                            <td className="px-3 py-2.5 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              <span className="mr-1 text-[10px] font-normal text-slate-400">#{idx + 1}</span>
+                              {row.courseCode ?? '—'}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                              <div>{row.courseName ?? '—'}</div>
+                              {dupMsg && (
+                                <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-red-700 dark:text-red-400">
                                   <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-                                  <span>{f.message}</span>
+                                  <span>{dupMsg}</span>
                                 </p>
-                              ))}
-                            </div>
-                          )}
-                        </td>
+                              )}
+                              {row.flags.length > 0 && (
+                                <div className="mt-1 space-y-1">
+                                  {row.flags.map((f, fi) => (
+                                    <p
+                                      key={`${f.code}-${fi}`}
+                                      className={`flex items-start gap-1 text-[11px] font-medium ${
+                                        f.severity === 'error'
+                                          ? 'text-red-700 dark:text-red-400'
+                                          : 'text-amber-700 dark:text-amber-400'
+                                      }`}
+                                    >
+                                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                                      <span>{f.message}</span>
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                           {row.creditValue ?? '—'}
                         </td>
@@ -1065,7 +1139,9 @@ export function ResultDetailView({
                           </td>
                         )}
                       </tr>
-                    ))}
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -1391,6 +1467,19 @@ export function ResultDetailView({
                     message: `CA (${caNum}) + Exam (${exNum}) = ${Number((caNum + exNum).toFixed(2))}, which does not match Final (${finNum}).`,
                   });
                 }
+                const candidateCode = normalizeCode(courseCode);
+                if (candidateCode) {
+                  const conflictIdx = result.grades.findIndex(
+                    (g) => g.id !== editingGradeId && normalizeCode(g.courseCode) === candidateCode,
+                  );
+                  if (conflictIdx !== -1) {
+                    liveWarnings.push({
+                      code: 'DUPLICATE_COURSE',
+                      severity: 'error',
+                      message: `Duplicate course code ${candidateCode}: already entered on row ${conflictIdx + 1}.`,
+                    });
+                  }
+                }
                 if (liveWarnings.length === 0) return null;
                 return (
                   <div className="mt-3 space-y-1.5">
@@ -1448,13 +1537,20 @@ export function ResultDetailView({
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {result.grades.map((g) => (
+                {result.grades.map((g, gIdx) => {
+                  const isDup = g.flags?.some((f) => f.code === 'DUPLICATE_COURSE');
+                  return (
                   <div
                     key={g.id}
-                    className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className={`flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between ${
+                      isDup ? 'bg-red-50/40 dark:bg-red-950/20' : ''
+                    }`}
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <span className="mr-1.5 font-mono text-[11px] font-normal text-slate-400">
+                          #{gIdx + 1}
+                        </span>
                         <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
                           {g.courseCode}
                         </span>{' '}
@@ -1508,7 +1604,8 @@ export function ResultDetailView({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

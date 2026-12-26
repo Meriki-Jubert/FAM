@@ -25,6 +25,7 @@ import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
 import { LinksPanel } from './components/admin/LinksPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
 import { AiCompanionPanel } from './components/ai/AiCompanionPanel';
+import { ParentAiBubble } from './components/ai/ParentAiBubble';
 import { ChangePasswordView } from './components/ChangePasswordView';
 import { FocusPanel } from './components/focus/FocusPanel';
 import { GpaPanel } from './components/gpa/GpaPanel';
@@ -233,7 +234,6 @@ export default function App() {
             { id: 'planner', label: 'Planner', Icon: CalendarClock },
             { id: 'wrapped', label: 'Wrapped', Icon: BookOpenCheck },
             { id: 'tools', label: 'Tools', Icon: Wrench },
-            { id: 'ai', label: 'AI Helper', Icon: Sparkles },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -269,7 +269,7 @@ export default function App() {
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa'] },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools', 'ai'] },
+            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools'] },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -504,10 +504,10 @@ export default function App() {
                 activeTab === 'quiz' ||
                 activeTab === 'wrapped' ||
                 activeTab === 'tools' ||
-                activeTab === 'ai') && (
+                (user.role === 'student' && activeTab === 'ai')) && (
                 <div
                   className={`mb-5 grid gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900 ${
-                    user.role === 'student' ? 'grid-cols-4 sm:grid-cols-7' : 'grid-cols-6'
+                    user.role === 'student' ? 'grid-cols-4 sm:grid-cols-7' : 'grid-cols-5'
                   }`}
                   role="tablist"
                   aria-label="Study sections"
@@ -592,19 +592,21 @@ export default function App() {
                   >
                     Tools
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'ai'}
-                    onClick={() => setActiveTab('ai')}
-                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
-                      activeTab === 'ai'
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    AI
-                  </button>
+                  {user.role === 'student' && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'ai'}
+                      onClick={() => setActiveTab('ai')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
+                        activeTab === 'ai'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      AI
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -715,7 +717,7 @@ export default function App() {
 
             {activeTab === 'tools' && <ToolsPanel currentUser={user} />}
 
-            {activeTab === 'ai' && (user.role === 'student' || user.role === 'parent') && (
+            {activeTab === 'ai' && user.role === 'student' && (
               <AiCompanionPanel currentUser={user} />
             )}
 
@@ -776,6 +778,8 @@ export default function App() {
           })}
         </div>
       </nav>
+      {/* Floating Parent AI Helper Bubble — mounted outside tabs so chat stays open with history */}
+      {user.role === 'parent' && <ParentAiBubble currentUser={user} />}
     </div>
   );
 }

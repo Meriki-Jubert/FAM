@@ -1057,6 +1057,10 @@ export function createResultsRouter(
       mark: scaleCheck.mark,
       grade: scaleCheck.grade,
     });
+    if (!added.ok) {
+      res.status(409).json({ error: added.error, code: added.code });
+      return;
+    }
 
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
@@ -1155,8 +1159,11 @@ export function createResultsRouter(
       mark: scaleCheck.mark,
       grade: scaleCheck.grade,
     });
-    if (!changed) {
-      res.status(404).json({ error: 'Grade entry not found.', code: 'NOT_FOUND' });
+    if (!changed.ok) {
+      res.status(changed.code === 'NOT_FOUND' ? 404 : 409).json({
+        error: changed.error,
+        code: changed.code,
+      });
       return;
     }
 
@@ -1312,7 +1319,9 @@ export function createResultsRouter(
 
     const outcome = await verifyResult(pool, existing.id, req.auth!.user.id);
     if (!outcome.ok) {
-      res.status(outcome.code === 'NOT_FOUND' ? 404 : 400).json({
+      const status =
+        outcome.code === 'NOT_FOUND' ? 404 : outcome.code === 'DUPLICATE_COURSE' ? 409 : 400;
+      res.status(status).json({
         error: outcome.error,
         code: outcome.code,
       });

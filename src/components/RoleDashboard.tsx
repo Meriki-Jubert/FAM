@@ -718,17 +718,6 @@ export function RoleDashboard({
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('ai')}
-                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  AI Parent Helper
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
                 onClick={() => onNavigate('history')}
                 className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
               >

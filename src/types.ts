@@ -6,7 +6,7 @@ export type ResultStatus = 'unverified' | 'verified';
 export type StoredExtractionStatus = 'none' | 'extracted' | 'scanned' | 'failed';
 export type ExtractionStatus = 'extracted' | 'scanned' | 'failed';
 export type ExtractionSource = 'local_pdfjs' | 'gemini_ai';
-export type FlagCode = 'CA_EXAM_MISMATCH' | 'GPA_MISMATCH' | 'MISSING_FIELDS' | 'EXAM_ZERO';
+export type FlagCode = 'CA_EXAM_MISMATCH' | 'GPA_MISMATCH' | 'MISSING_FIELDS' | 'EXAM_ZERO' | 'DUPLICATE_COURSE';
 export type FlagSeverity = 'warning' | 'error';
 
 export interface ExtractionFlag {

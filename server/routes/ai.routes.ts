@@ -36,6 +36,14 @@ import {
   saveStudyNotePdf,
   type TutorMode,
 } from '../modules/ai/companions.service.js';
+import {
+  anonymizeParentText,
+  buildChildAliases,
+  buildClarificationPrompt,
+  deanonymizeParentReply,
+  findAmbiguousChildMentions,
+  type ChildAlias,
+} from '../modules/ai/parentAnonymizer.js';
 import { extractPlainTextFromPdfBuffer } from '../modules/ai/pdfRedactor.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import { MAX_PDF_BYTES, validatePdfBuffer } from '../modules/results/pdfValidation.js';
@@ -165,13 +173,15 @@ export function createAiRouter(
       hasUserAcknowledgedAiNotice(pool, viewer.id),
     ]);
 
-    let childLegend: Array<{ label: string; studentId: string; displayName: string }> = [];
+    let childLegend: Array<{ label: string; studentId: string; displayName: string; firstName: string }> = [];
     if (viewer.role === 'parent') {
       const linked = await listStudentsForViewer(pool, viewer);
-      childLegend = linked.map((s, idx) => ({
-        label: `Child ${idx + 1}`,
-        studentId: s.id,
-        displayName: s.displayName,
+      const aliases = buildChildAliases(linked);
+      childLegend = aliases.map((a) => ({
+        label: a.label,
+        studentId: a.studentId,
+        displayName: a.displayName,
+        firstName: a.firstName,
       }));
     }
 
@@ -424,6 +434,69 @@ export function createAiRouter(
         };
       }
 
+      let parentAliases: ChildAlias[] = [];
+      let linkedStudents: Awaited<ReturnType<typeof listStudentsForViewer>> = [];
+      if (role === 'parent') {
+        linkedStudents = await listStudentsForViewer(pool, viewer);
+        // Optional filter check if parent passes studentId query/body
+        if (typeof req.body?.studentId === 'string' && req.body.studentId.trim()) {
+          const targetId = req.body.studentId.trim();
+          const linkedIds = new Set(linkedStudents.map((s) => s.id));
+          if (!linkedIds.has(targetId)) {
+            res.status(403).json({
+              error: 'You can only ask about your linked children.',
+              code: 'FORBIDDEN',
+            });
+            return;
+          }
+        }
+        parentAliases = buildChildAliases(linkedStudents);
+
+        // If the parent's message matches more than one linked child ambiguously,
+        // ask which child they mean locally — do NOT send to provider and do NOT charge daily quota.
+        const ambiguities = findAmbiguousChildMentions(messageText, parentAliases);
+        if (ambiguities.length > 0) {
+          const priorForTitle = (await listMessagesForConversation(pool, conversation.id, viewer.id)) ?? [];
+          const userMessage = await appendConversationMessage(pool, {
+            conversationId: conversation.id,
+            sender: 'user',
+            content: messageText,
+            tutorMode: null,
+            hasImage: false,
+            noteIds: [],
+          });
+          if (priorForTitle.length === 0) {
+            const smartTitle = messageText.replace(/\s+/g, ' ').slice(0, 60);
+            await pool.query(
+              `UPDATE ai_conversations SET title = $2, updated_at = NOW() WHERE id = $1`,
+              [conversation.id, smartTitle],
+            );
+          }
+          const assistantMessage = await appendConversationMessage(pool, {
+            conversationId: conversation.id,
+            sender: 'assistant',
+            content: buildClarificationPrompt(ambiguities),
+            tutorMode: null,
+            isAiGenerated: false,
+          });
+          const usage = await getUserAiUsage(pool, viewer.id, env);
+          res.status(200).json({
+            userMessage,
+            assistantMessage,
+            usage,
+            provider: null,
+            needsClarification: true,
+            childLegend: parentAliases.map((a) => ({
+              label: a.label,
+              studentId: a.studentId,
+              displayName: a.displayName,
+              firstName: a.firstName,
+            })),
+          });
+          return;
+        }
+      }
+
       const providers = await getEffectiveEnabledProviders(pool, env);
       if (providers.length === 0) {
         res.status(503).json({
@@ -465,35 +538,31 @@ export function createAiRouter(
           : [];
 
       let systemInstruction: string;
-      let childLegend: Array<{ label: string; studentId: string; displayName: string }> = [];
+      let childLegend: Array<{ label: string; studentId: string; displayName: string; firstName?: string }> = [];
       if (role === 'student') {
         systemInstruction = buildStudentTutorSystemPrompt(tutorMode ?? 'teach', attachedNotes);
       } else {
-        const linked = await listStudentsForViewer(pool, viewer);
-        // Optional filter check if parent passes studentId query/body
-        if (typeof req.body?.studentId === 'string' && req.body.studentId.trim()) {
-          const targetId = req.body.studentId.trim();
-          const linkedIds = new Set(linked.map((s) => s.id));
-          if (!linkedIds.has(targetId)) {
-            res.status(403).json({
-              error: 'You can only ask about your linked children.',
-              code: 'FORBIDDEN',
-            });
-            return;
-          }
-        }
-        const ctx = await buildParentCompanionContext(pool, linked);
+        const ctx = await buildParentCompanionContext(pool, linkedStudents);
         systemInstruction = ctx.systemInstruction;
-        childLegend = ctx.legend;
+        childLegend = parentAliases.map((a) => ({
+          label: a.label,
+          studentId: a.studentId,
+          displayName: a.displayName,
+          firstName: a.firstName,
+        }));
       }
 
       // Build concise history window (strictly from this user's private conversation)
+      // For parents, swap real names in BOTH chat history AND the new message to "Child 1", "Child 2"
+      // before anything leaves the server.
       const priorMessages = (await listMessagesForConversation(pool, conversation.id, viewer.id)) ?? [];
       const historyWindow = priorMessages.slice(-10).map((m) => ({
         role: m.sender,
-        text: m.content,
+        text: role === 'parent' ? anonymizeParentText(m.content, parentAliases) : m.content,
       }));
-      const messagesPayload = [...historyWindow, { role: 'user' as const, text: messageText }];
+      const outgoingUserText =
+        role === 'parent' ? anonymizeParentText(messageText, parentAliases) : messageText;
+      const messagesPayload = [...historyWindow, { role: 'user' as const, text: outgoingUserText }];
 
       const userMessage = await appendConversationMessage(pool, {
         conversationId: conversation.id,
@@ -524,10 +593,13 @@ export function createAiRouter(
           { requireVision: hasImage },
         );
 
+        const displayReply =
+          role === 'parent' ? deanonymizeParentReply(aiResult.text, parentAliases) : aiResult.text;
+
         const assistantMessage = await appendConversationMessage(pool, {
           conversationId: conversation.id,
           sender: 'assistant',
-          content: aiResult.text,
+          content: displayReply,
           tutorMode,
           providerName: aiResult.providerName,
           providerType: aiResult.providerType,
