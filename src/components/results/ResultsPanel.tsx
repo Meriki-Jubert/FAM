@@ -316,7 +316,7 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
                     {r.gradeCount} {r.gradeCount === 1 ? 'course' : 'courses'}
                     {r.currentDocument
                       ? ` · v${r.currentDocument.versionNumber} (${formatFileSize(r.currentDocument.fileSizeBytes)})`
-                      : ''}
+                      : ' · Synced from Academics (no PDF yet)'}
                     {` · Updated ${formatTimestamp(r.updatedAt)}`}
                   </p>
                 </div>
@@ -438,7 +438,7 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
                   className="mt-1.5 block w-full text-sm text-slate-600 file:mr-3 file:min-h-[40px] file:rounded-xl file:border-0 file:bg-slate-100 file:px-4 file:text-xs file:font-semibold file:text-slate-900 hover:file:bg-slate-200 dark:text-slate-300 dark:file:bg-slate-800 dark:file:text-slate-100"
                 />
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  File content and SHA-256 hash are verified server-side. Duplicate PDFs are blocked.
+                  File content and SHA-256 hash are verified server-side. If this semester already has courses from Academics, this PDF attaches to it so you can overwrite CA and exam marks.
                 </p>
               </div>
 

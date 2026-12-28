@@ -17,6 +17,10 @@ import { redactResultSlipText, wrapUntrustedDocumentText } from '../ai/redaction
 import { formatDoualaDateKey } from '../focus/doualaTime.js';
 import { validatePdfBuffer } from '../results/pdfValidation.js';
 import {
+  removeUngradedSyncedCourse,
+  syncEnrolledCoursesToResult,
+} from '../results/results.service.js';
+import {
   buildCrossSemesterAttemptHistory,
   computeLocalCourseRiskLevel,
   courseCodeMatchKey,
@@ -441,7 +445,11 @@ export async function upsertEnrolledCourse(
     fetchCourseRiskSignals(pool, studentId),
   ]);
 
-  return mapCourseRow(res.rows[0], signals);
+  const mapped = mapCourseRow(res.rows[0], signals);
+  if (!mapped.isUpcomingPreview) {
+    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+  }
+  return mapped;
 }
 
 export async function upsertEnrolledCoursesBatch(
@@ -522,7 +530,11 @@ export async function updateEnrolledCourse(
     fetchCourseRiskSignals(pool, studentId),
   ]);
 
-  return mapCourseRow(upd.rows[0], signals);
+  const mapped = mapCourseRow(upd.rows[0], signals);
+  if (!mapped.isUpcomingPreview) {
+    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+  }
+  return mapped;
 }
 
 export async function deleteEnrolledCourse(
@@ -530,11 +542,28 @@ export async function deleteEnrolledCourse(
   studentId: string,
   courseId: string,
 ): Promise<boolean> {
-  const res = await pool.query(
-    `DELETE FROM enrolled_courses WHERE id = $1 AND student_id = $2`,
+  const res = await pool.query<{
+    academic_year: string;
+    semester: string;
+    course_code: string;
+  }>(
+    `DELETE FROM enrolled_courses
+     WHERE id = $1 AND student_id = $2
+     RETURNING academic_year, semester, course_code`,
     [courseId, studentId],
   );
-  return (res.rowCount ?? 0) > 0;
+  const removed = res.rows[0];
+  if (removed) {
+    await removeUngradedSyncedCourse(
+      pool,
+      studentId,
+      removed.academic_year,
+      removed.semester,
+      removed.course_code,
+    );
+    return true;
+  }
+  return false;
 }
 
 export async function updateCourseCaMark(
@@ -605,7 +634,11 @@ export async function updateCourseCaMark(
   }
 
   const signals = await fetchCourseRiskSignals(pool, studentId);
-  return mapCourseRow(updatedRow!, signals);
+  const mapped = mapCourseRow(updatedRow!, signals);
+  if (!mapped.isUpcomingPreview) {
+    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+  }
+  return mapped;
 }
 
 export async function listCourseCaHistory(
@@ -748,11 +781,13 @@ export async function getStudentAttemptHistory(
   }
 
   return buildCrossSemesterAttemptHistory({
-    verifiedAttempts: verifiedRes.rows.map((v) => {
-      const gradeKey = v.grade.trim().toUpperCase();
-      const map = v.grade_earns_credit ?? {};
-      const explicit = typeof map[gradeKey] === 'boolean' ? (map[gradeKey] as boolean) : null;
-      const fallbackPass = !['F', 'FAIL', 'D', 'D+', 'E'].includes(gradeKey);
+    verifiedAttempts: verifiedRes.rows
+      .filter((v) => !(v.grade.trim() === '' && v.exam_mark === null && v.mark === null))
+      .map((v) => {
+        const gradeKey = v.grade.trim().toUpperCase();
+        const map = v.grade_earns_credit ?? {};
+        const explicit = typeof map[gradeKey] === 'boolean' ? (map[gradeKey] as boolean) : null;
+        const fallbackPass = !['F', 'FAIL', 'D', 'D+', 'E'].includes(gradeKey);
       return {
         resultId: v.result_id,
         academicYear: v.academic_year,

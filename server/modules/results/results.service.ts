@@ -2,9 +2,12 @@ import crypto from 'node:crypto';
 import type pg from 'pg';
 import type { PublicUser } from '../../types.js';
 import {
+  courseCodeMatchKey,
   findConflictingCourseRow,
   findDuplicateCourseRows,
   formatDuplicateVerifyError,
+  planExtractedGradeUpserts,
+  type IncomingGradeForMerge,
 } from './duplicateCourses.js';
 import {
   computeGpaMismatchFlag,
@@ -15,6 +18,10 @@ import {
 } from './flags.js';
 import type { GradingScaleType } from './gradingScales.service.js';
 import type { ExtractionSource, PdfExtractionResult } from './pdfExtractor.js';
+import {
+  canonicalSemesterName,
+  normalizeAcademicYearKey,
+} from '../wrapped/wrappedEngine.js';
 
 export type ResultStatus = 'unverified' | 'verified';
 export type StoredExtractionStatus = 'none' | 'extracted' | 'scanned' | 'failed';
@@ -1314,6 +1321,427 @@ export async function verifyResult(
       verifiedAt: upRes.rows[0].verified_at.toISOString(),
       gradeCount,
     };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function findActiveResultByTerm(
+  pool: pg.Pool,
+  studentId: string,
+  academicYear: string,
+  semester: string,
+): Promise<{
+  id: string;
+  academicYear: string;
+  semester: string;
+  currentDocumentId: string | null;
+  status: ResultStatus;
+} | null> {
+  const targetYear = normalizeAcademicYearKey(academicYear);
+  const targetSem = canonicalSemesterName(semester);
+  const res = await pool.query<{
+    id: string;
+    academic_year: string;
+    semester: string;
+    current_document_id: string | null;
+    status: ResultStatus;
+  }>(
+    `SELECT id, academic_year, semester, current_document_id, status
+     FROM academic_results
+     WHERE student_id = $1 AND deleted_at IS NULL
+     ORDER BY current_document_id IS NULL ASC, updated_at DESC`,
+    [studentId],
+  );
+  for (const row of res.rows) {
+    if (
+      targetYear &&
+      targetSem &&
+      normalizeAcademicYearKey(row.academic_year) === targetYear &&
+      canonicalSemesterName(row.semester) === targetSem
+    ) {
+      return {
+        id: row.id,
+        academicYear: row.academic_year,
+        semester: row.semester,
+        currentDocumentId: row.current_document_id,
+        status: row.status,
+      };
+    }
+    if (
+      !targetYear &&
+      row.academic_year.trim().toLowerCase() === academicYear.trim().toLowerCase() &&
+      row.semester.trim().toLowerCase() === semester.trim().toLowerCase()
+    ) {
+      return {
+        id: row.id,
+        academicYear: row.academic_year,
+        semester: row.semester,
+        currentDocumentId: row.current_document_id,
+        status: row.status,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Syncs non-preview enrolled courses for a student's (academicYear, semester) into
+ * the Results tab. Creates a verified semester result with empty exam mark slots if
+ * none exists yet; never overwrites already-graded exam marks or final grades.
+ */
+export async function syncEnrolledCoursesToResult(
+  pool: pg.Pool,
+  studentId: string,
+  academicYear: string,
+  semester: string,
+): Promise<{ resultId: string | null; addedCount: number; updatedCount: number }> {
+  const normYear = normalizeAcademicYearKey(academicYear) ?? academicYear.trim();
+  const normSem = canonicalSemesterName(semester) ?? semester.trim();
+
+  const enrolledRes = await pool.query<{
+    academic_year: string;
+    semester: string;
+    course_code: string;
+    course_name: string;
+    credit_value: string;
+    ca_mark: string | null;
+  }>(
+    `SELECT academic_year, semester, course_code, course_name, credit_value, ca_mark
+     FROM enrolled_courses
+     WHERE student_id = $1 AND is_upcoming_preview = FALSE
+     ORDER BY course_code ASC`,
+    [studentId],
+  );
+
+  const matchingEnrolled = enrolledRes.rows.filter(
+    (c) =>
+      (normalizeAcademicYearKey(c.academic_year) ?? c.academic_year.trim()) === normYear &&
+      (canonicalSemesterName(c.semester) ?? c.semester.trim()) === normSem,
+  );
+  if (matchingEnrolled.length === 0) {
+    return { resultId: null, addedCount: 0, updatedCount: 0 };
+  }
+
+  const existingResult = await findActiveResultByTerm(pool, studentId, normYear, normSem);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    let resultId = existingResult?.id ?? null;
+    if (!resultId) {
+      const [profileRes, scaleRes] = await Promise.all([
+        client.query<{ institution: string | null }>(
+          'SELECT institution FROM student_academic_profiles WHERE student_id = $1',
+          [studentId],
+        ),
+        client.query<{ grading_scale_id: string | null }>(
+          'SELECT grading_scale_id FROM student_grading_scales WHERE student_id = $1',
+          [studentId],
+        ),
+      ]);
+      const institution = profileRes.rows[0]?.institution?.trim() || 'University';
+      const gradingScaleId = scaleRes.rows[0]?.grading_scale_id ?? null;
+      resultId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO academic_results
+           (id, student_id, institution, academic_year, semester, grading_scale_id, status, verified_at, verified_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'verified', NOW(), $2)`,
+        [resultId, studentId, institution, normYear, normSem, gradingScaleId],
+      );
+    }
+
+    const existingGradesRes = await client.query<{
+      id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+    }>(
+      `SELECT id, course_code, course_name, credit_value, ca_mark, exam_mark, mark, grade, sort_order
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, created_at ASC`,
+      [resultId],
+    );
+
+    const byKey = new Map<string, (typeof existingGradesRes.rows)[number]>();
+    let nextOrder = 0;
+    for (const row of existingGradesRes.rows) {
+      const key = courseCodeMatchKey(row.course_code);
+      if (key && !byKey.has(key)) byKey.set(key, row);
+      if (row.sort_order + 1 > nextOrder) nextOrder = row.sort_order + 1;
+    }
+
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    for (const ec of matchingEnrolled) {
+      const key = courseCodeMatchKey(ec.course_code);
+      const caMark = ec.ca_mark !== null ? Number(ec.ca_mark) : null;
+      const creditValue = Number(ec.credit_value);
+      const existingGrade = byKey.get(key);
+
+      if (!existingGrade) {
+        await client.query(
+          `INSERT INTO result_grades
+             (id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark, grade, sort_order)
+           VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, '', $7)`,
+          [
+            crypto.randomUUID(),
+            resultId,
+            ec.course_code.trim().toUpperCase(),
+            ec.course_name.trim(),
+            Number.isFinite(creditValue) ? creditValue : 0,
+            caMark,
+            nextOrder,
+          ],
+        );
+        nextOrder += 1;
+        addedCount += 1;
+      } else {
+        const isPendingPlaceholder =
+          existingGrade.exam_mark === null &&
+          existingGrade.mark === null &&
+          existingGrade.grade.trim() === '';
+
+        if (isPendingPlaceholder) {
+          const prevCa = existingGrade.ca_mark !== null ? Number(existingGrade.ca_mark) : null;
+          const prevCredit = Number(existingGrade.credit_value);
+          if (
+            existingGrade.course_name !== ec.course_name.trim() ||
+            prevCredit !== creditValue ||
+            prevCa !== caMark
+          ) {
+            await client.query(
+              `UPDATE result_grades
+               SET course_name = $2,
+                   credit_value = $3,
+                   ca_mark = $4,
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [existingGrade.id, ec.course_name.trim(), creditValue, caMark],
+            );
+            updatedCount += 1;
+          }
+        } else if (existingGrade.ca_mark === null && caMark !== null) {
+          // Fill CA mark on an already-graded row only when it was empty
+          await client.query(
+            `UPDATE result_grades SET ca_mark = $2, updated_at = NOW() WHERE id = $1`,
+            [existingGrade.id, caMark],
+          );
+          updatedCount += 1;
+        }
+      }
+    }
+
+    if (addedCount > 0 || updatedCount > 0) {
+      await client.query(`UPDATE academic_results SET updated_at = NOW() WHERE id = $1`, [
+        resultId,
+      ]);
+    }
+
+    await client.query('COMMIT');
+    return { resultId, addedCount, updatedCount };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function syncAllEnrolledCoursesForStudent(
+  pool: pg.Pool,
+  studentId: string,
+): Promise<void> {
+  const res = await pool.query<{ academic_year: string; semester: string }>(
+    `SELECT DISTINCT academic_year, semester
+     FROM enrolled_courses
+     WHERE student_id = $1 AND is_upcoming_preview = FALSE`,
+    [studentId],
+  );
+  const seen = new Set<string>();
+  for (const row of res.rows) {
+    const normYear = normalizeAcademicYearKey(row.academic_year) ?? row.academic_year.trim();
+    const normSem = canonicalSemesterName(row.semester) ?? row.semester.trim();
+    const key = `${normYear}::${normSem}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await syncEnrolledCoursesToResult(pool, studentId, normYear, normSem);
+  }
+}
+
+/**
+ * Removes a synced placeholder grade row when a course is deleted in Academics.
+ * Never deletes a row that already has an exam mark, final mark, or grade.
+ */
+export async function removeUngradedSyncedCourse(
+  pool: pg.Pool,
+  studentId: string,
+  academicYear: string,
+  semester: string,
+  courseCode: string,
+): Promise<void> {
+  const existingResult = await findActiveResultByTerm(pool, studentId, academicYear, semester);
+  if (!existingResult) return;
+  const targetKey = courseCodeMatchKey(courseCode);
+  const rows = await pool.query<{
+    id: string;
+    course_code: string;
+    exam_mark: string | null;
+    mark: string | null;
+    grade: string;
+  }>(
+    `SELECT id, course_code, exam_mark, mark, grade
+     FROM result_grades
+     WHERE result_id = $1`,
+    [existingResult.id],
+  );
+  for (const r of rows.rows) {
+    if (
+      courseCodeMatchKey(r.course_code) === targetKey &&
+      r.exam_mark === null &&
+      r.mark === null &&
+      r.grade.trim() === ''
+    ) {
+      await pool.query('DELETE FROM result_grades WHERE id = $1', [r.id]);
+    }
+  }
+}
+
+/**
+ * Transactional batch import from a Result PDF:
+ * - Overwrites CA, exam, final mark, and grade onto existing courses in the same semester
+ *   matched by normalized course code (so Academics courses get merged instead of duplicated).
+ * - Inserts unmatched new courses normally.
+ * - Rejects duplicates inside the same import batch.
+ */
+export async function upsertExtractedGradesBatch(
+  pool: pg.Pool,
+  resultId: string,
+  incoming: IncomingGradeForMerge[],
+): Promise<
+  | { ok: true; updatedCount: number; insertedCount: number; wasVerified: boolean }
+  | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
+> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const rRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [resultId],
+    );
+    if (!rRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
+    }
+    const wasVerified = rRes.rows[0].status === 'verified';
+
+    const existingRes = await client.query<{
+      id: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      ca_mark: string | null;
+      exam_mark: string | null;
+      mark: string | null;
+      grade: string;
+      sort_order: number;
+    }>(
+      `SELECT id, course_code, course_name, credit_value, ca_mark, exam_mark, mark, grade, sort_order
+       FROM result_grades
+       WHERE result_id = $1
+       ORDER BY sort_order ASC, created_at ASC`,
+      [resultId],
+    );
+
+    const plan = planExtractedGradeUpserts(
+      existingRes.rows.map((r) => ({
+        id: r.id,
+        courseCode: r.course_code,
+        courseName: r.course_name,
+        creditValue: Number(r.credit_value),
+        caMark: r.ca_mark !== null ? Number(r.ca_mark) : null,
+        examMark: r.exam_mark !== null ? Number(r.exam_mark) : null,
+        mark: r.mark !== null ? Number(r.mark) : null,
+        grade: r.grade,
+      })),
+      incoming,
+    );
+    if (!plan.ok) {
+      await client.query('ROLLBACK');
+      return { ok: false, code: 'DUPLICATE_COURSE', error: plan.error };
+    }
+
+    let nextOrder =
+      existingRes.rows.reduce((max, r) => Math.max(max, r.sort_order + 1), 0);
+    let updatedCount = 0;
+    let insertedCount = 0;
+
+    for (const op of plan.ops) {
+      if (op.kind === 'update') {
+        await client.query(
+          `UPDATE result_grades
+           SET course_name = $2,
+               credit_value = $3,
+               ca_mark = $4,
+               exam_mark = $5,
+               mark = $6,
+               grade = $7,
+               updated_at = NOW()
+           WHERE id = $1 AND result_id = $8`,
+          [
+            op.existingId,
+            op.values.courseName,
+            op.values.creditValue,
+            op.values.caMark,
+            op.values.examMark,
+            op.values.mark,
+            op.values.grade,
+            resultId,
+          ],
+        );
+        updatedCount += 1;
+      } else {
+        await client.query(
+          `INSERT INTO result_grades
+             (id, result_id, course_code, course_name, credit_value, ca_mark, exam_mark, mark, grade, sort_order)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            crypto.randomUUID(),
+            resultId,
+            op.values.courseCode,
+            op.values.courseName,
+            op.values.creditValue,
+            op.values.caMark,
+            op.values.examMark,
+            op.values.mark,
+            op.values.grade,
+            nextOrder,
+          ],
+        );
+        nextOrder += 1;
+        insertedCount += 1;
+      }
+    }
+
+    await client.query(
+      `UPDATE academic_results
+       SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+       WHERE id = $1`,
+      [resultId],
+    );
+
+    await client.query('COMMIT');
+    return { ok: true, updatedCount, insertedCount, wasVerified };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

@@ -4,15 +4,16 @@ import { FOCUS_TIMEZONE, formatDoualaDateKey } from '../focus/doualaTime.js';
 import { reconcileRunningSessions } from '../focus/focus.service.js';
 import { reconcileTimerState, type FocusSessionStateInput } from '../focus/timerEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
-import type { ScaleGpaReport, SemesterGpaSummary } from '../gpa/gpaEngine.js';
 import {
   buildSemesterWrappedCards,
+  canonicalSemesterName,
   getDaysUntilUnlock,
   getWrappedPeriodBounds,
   isWrappedUnlocked,
+  matchWrappedSemesterStrict,
+  normalizeAcademicYearKey,
   type WrappedCardDTO,
   type WrappedSessionInput,
-  type WrappedVerifiedSemester,
 } from './wrappedEngine.js';
 
 export interface WrappedPeriodDTO {
@@ -70,8 +71,8 @@ function mapPeriodRow(row: PeriodRow, nowMs: number): WrappedPeriodDTO {
     label: row.label,
     startDate,
     endDate,
-    academicYear: row.academic_year,
-    semesterName: row.semester_name,
+    academicYear: normalizeAcademicYearKey(row.academic_year),
+    semesterName: canonicalSemesterName(row.semester_name) ?? row.semester_name,
     unlocked: isWrappedUnlocked(endDate, nowMs),
     daysUntilUnlock: getDaysUntilUnlock(endDate, nowMs),
     createdAt: row.created_at.toISOString(),
@@ -131,6 +132,28 @@ export async function createWrappedPeriod(
   // Validate date range using Africa/Douala bounds helper
   getWrappedPeriodBounds(input.startDate, input.endDate);
 
+  const normYear = normalizeAcademicYearKey(input.academicYear);
+  const normSem = canonicalSemesterName(input.semesterName);
+  if (normYear && normSem) {
+    const existing = await listWrappedPeriodsForStudent(pool, input.studentId, nowMs);
+    const conflict = existing.find(
+      (p) =>
+        normalizeAcademicYearKey(p.academicYear) === normYear &&
+        canonicalSemesterName(p.semesterName) === normSem,
+    );
+    if (conflict) {
+      const err = new Error(
+        `A period for ${normYear} · ${normSem} already exists. Edit that semester instead.`,
+      ) as Error & { code?: string };
+      err.code = 'DUPLICATE_PERIOD';
+      throw err;
+    }
+  }
+
+  const label =
+    input.label.trim() ||
+    (normYear && normSem ? `${normSem} · ${normYear}` : 'Semester');
+
   const id = crypto.randomUUID();
   await pool.query(
     `INSERT INTO semester_wrapped_periods (
@@ -139,11 +162,11 @@ export async function createWrappedPeriod(
     [
       id,
       input.studentId,
-      input.label.trim(),
+      label,
       input.startDate,
       input.endDate,
-      input.academicYear?.trim() || null,
-      input.semesterName?.trim() || null,
+      normYear,
+      normSem ?? (input.semesterName?.trim() || null),
       input.createdBy,
     ],
   );
@@ -169,6 +192,35 @@ export async function updateWrappedPeriod(
   const nextEnd = patch.endDate ?? existing.endDate;
   getWrappedPeriodBounds(nextStart, nextEnd);
 
+  const nextYear =
+    patch.academicYear !== undefined
+      ? normalizeAcademicYearKey(patch.academicYear)
+      : existing.academicYear;
+  const nextSem =
+    patch.semesterName !== undefined
+      ? canonicalSemesterName(patch.semesterName) ?? (patch.semesterName?.trim() || null)
+      : existing.semesterName;
+
+  if (nextYear && nextSem) {
+    const normNextSem = canonicalSemesterName(nextSem);
+    if (normNextSem) {
+      const others = await listWrappedPeriodsForStudent(pool, existing.studentId, nowMs);
+      const conflict = others.find(
+        (p) =>
+          p.id !== periodId &&
+          normalizeAcademicYearKey(p.academicYear) === nextYear &&
+          canonicalSemesterName(p.semesterName) === normNextSem,
+      );
+      if (conflict) {
+        const err = new Error(
+          `Another period for ${nextYear} · ${normNextSem} already exists.`,
+        ) as Error & { code?: string };
+        err.code = 'DUPLICATE_PERIOD';
+        throw err;
+      }
+    }
+  }
+
   await pool.query(
     `UPDATE semester_wrapped_periods
      SET label = $2,
@@ -183,8 +235,8 @@ export async function updateWrappedPeriod(
       (patch.label ?? existing.label).trim(),
       nextStart,
       nextEnd,
-      patch.academicYear !== undefined ? patch.academicYear?.trim() || null : existing.academicYear,
-      patch.semesterName !== undefined ? patch.semesterName?.trim() || null : existing.semesterName,
+      nextYear,
+      nextSem,
     ],
   );
   return getWrappedPeriodById(pool, periodId, nowMs);
@@ -271,137 +323,7 @@ function toWrappedSessionInput(
   };
 }
 
-function mapSemesterToWrapped(
-  sem: SemesterGpaSummary,
-  rep: ScaleGpaReport,
-): WrappedVerifiedSemester {
-  return {
-    resultId: sem.resultId,
-    academicYear: sem.academicYear,
-    semester: sem.semester,
-    label: sem.label,
-    scaleName: rep.scale.name,
-    maxGpa: rep.maxGpa,
-    gpa: sem.gpa,
-    creditsEarned: sem.creditsEarned,
-    verifiedAtMs: null,
-    courses: sem.courses.map((c) => ({
-      courseCode: c.courseCode,
-      courseName: c.courseName,
-      grade: c.grade,
-      gradePoint: c.gradePoint,
-      mark: c.mark,
-      creditValue: c.creditValue,
-      earnsCredit: c.earnsCredit,
-    })),
-  };
-}
-
-function pickMatchedSemester(
-  reports: ScaleGpaReport[],
-  period: WrappedPeriodDTO,
-  verifiedAtByResultId: Map<string, number>,
-): {
-  matchedSemester: WrappedVerifiedSemester | null;
-  previousSemester: WrappedVerifiedSemester | null;
-  priorCourseAttempts: Array<{
-    courseCode: string;
-    courseName: string;
-    semesterLabel: string;
-    grade: string;
-    gradePoint: number | null;
-    mark: number | null;
-  }>;
-  passedResitCount: number;
-} {
-  let passedResitCount = 0;
-  const passedCodes = new Set<string>();
-  for (const rep of reports) {
-    for (const r of rep.resits) {
-      if (r.effectiveStatus === 'passed') passedCodes.add(r.courseCode);
-    }
-  }
-  passedResitCount = passedCodes.size;
-
-  const targetYear = period.academicYear?.trim().toLowerCase() ?? '';
-  const targetSem = period.semesterName?.trim().toLowerCase() ?? '';
-  const bounds = getWrappedPeriodBounds(period.startDate, period.endDate);
-  // Allow results verified up to 60 days after semester end date
-  const verifiedEndMs = bounds.endMs + 60 * 24 * 60 * 60 * 1000;
-
-  // 1. Exact match by academicYear + semesterName if admin specified them
-  if (targetYear && targetSem) {
-    for (const rep of reports) {
-      const idx = rep.semesters.findIndex(
-        (s) =>
-          s.academicYear.trim().toLowerCase() === targetYear &&
-          s.semester.trim().toLowerCase() === targetSem,
-      );
-      if (idx >= 0) {
-        const matched = mapSemesterToWrapped(rep.semesters[idx], rep);
-        const prev = idx > 0 ? mapSemesterToWrapped(rep.semesters[idx - 1], rep) : null;
-        const priorAttempts = rep.semesters.slice(0, idx).flatMap((sem) =>
-          sem.courses.map((c) => ({
-            courseCode: c.courseCode,
-            courseName: c.courseName,
-            semesterLabel: sem.label,
-            grade: c.grade,
-            gradePoint: c.gradePoint,
-            mark: c.mark,
-          })),
-        );
-        return { matchedSemester: matched, previousSemester: prev, priorCourseAttempts: priorAttempts, passedResitCount };
-      }
-    }
-  }
-
-  // 2. Otherwise match verified semester whose verified_at falls within [startDate, endDate + 60d]
-  let bestMatch: {
-    rep: ScaleGpaReport;
-    idx: number;
-    verifiedAtMs: number;
-  } | null = null;
-
-  for (const rep of reports) {
-    for (let idx = 0; idx < rep.semesters.length; idx += 1) {
-      const sem = rep.semesters[idx];
-      const vMs = verifiedAtByResultId.get(sem.resultId);
-      if (vMs === undefined) continue;
-      if (vMs >= bounds.startMs && vMs <= verifiedEndMs) {
-        if (!bestMatch || vMs > bestMatch.verifiedAtMs) {
-          bestMatch = { rep, idx, verifiedAtMs: vMs };
-        }
-      }
-    }
-  }
-
-  if (bestMatch) {
-    const matched = mapSemesterToWrapped(bestMatch.rep.semesters[bestMatch.idx], bestMatch.rep);
-    matched.verifiedAtMs = bestMatch.verifiedAtMs;
-    const prev =
-      bestMatch.idx > 0
-        ? mapSemesterToWrapped(bestMatch.rep.semesters[bestMatch.idx - 1], bestMatch.rep)
-        : null;
-    const priorAttempts = bestMatch.rep.semesters.slice(0, bestMatch.idx).flatMap((sem) =>
-      sem.courses.map((c) => ({
-        courseCode: c.courseCode,
-        courseName: c.courseName,
-        semesterLabel: sem.label,
-        grade: c.grade,
-        gradePoint: c.gradePoint,
-        mark: c.mark,
-      })),
-    );
-    return { matchedSemester: matched, previousSemester: prev, priorCourseAttempts: priorAttempts, passedResitCount };
-  }
-
-  return {
-    matchedSemester: null,
-    previousSemester: null,
-    priorCourseAttempts: [],
-    passedResitCount,
-  };
-}
+// Semester matching is delegated to the pure matchWrappedSemesterStrict helper in wrappedEngine.ts.
 
 export async function getWrappedReportForPeriod(
   pool: pg.Pool,
@@ -495,7 +417,7 @@ export async function getWrappedReportForPeriod(
   }
 
   const gpaMatches = gpaReport
-    ? pickMatchedSemester(gpaReport.reports, period, verifiedAtByResultId)
+    ? matchWrappedSemesterStrict(gpaReport.reports as unknown as Parameters<typeof matchWrappedSemesterStrict>[0], period, verifiedAtByResultId)
     : { matchedSemester: null, previousSemester: null, priorCourseAttempts: [], passedResitCount: 0 };
 
   const weeklyTargetMinutes = goalRes.rows[0]?.weekly_target_minutes ?? 600;

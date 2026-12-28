@@ -41,6 +41,7 @@ import {
   addGradeEntry,
   createResultWithDocument,
   deleteGradeEntry,
+  findActiveResultByTerm,
   findDuplicateActiveDocument,
   getDocumentForResult,
   getResultDetail,
@@ -48,8 +49,10 @@ import {
   replaceResultDocument,
   saveExtractionResult,
   softDeleteResult,
+  syncAllEnrolledCoursesForStudent,
   updateGradeEntry,
   updateResultSummaryMetrics,
+  upsertExtractedGradesBatch,
   verifyResult,
   type ResultStatus,
 } from '../modules/results/results.service.js';
@@ -297,6 +300,18 @@ export function createResultsRouter(
       statusRaw === 'verified' || statusRaw === 'unverified' ? statusRaw : undefined;
     const includeDeleted = req.query.includeDeleted === '1' || req.query.includeDeleted === 'true';
 
+    // Ensure any courses already registered in Academics appear in the Results list with empty exam slots.
+    if (viewer.role === 'student') {
+      await syncAllEnrolledCoursesForStudent(pool, viewer.id);
+    } else if (studentIdRaw) {
+      await syncAllEnrolledCoursesForStudent(pool, studentIdRaw);
+    } else {
+      const accessibleStudents = await listStudentsForViewer(pool, viewer);
+      for (const s of accessibleStudents) {
+        await syncAllEnrolledCoursesForStudent(pool, s.id);
+      }
+    }
+
     const results = await listResultsForViewer(pool, viewer, {
       studentId: studentIdRaw,
       academicYear,
@@ -355,18 +370,50 @@ export function createResultsRouter(
       const saved = await savePdfToStorage(storage, file.buffer);
 
       try {
-        const created = await createResultWithDocument(pool, {
+        // If courses for this semester were already synced from Academics with no PDF yet,
+        // attach this PDF directly onto that existing semester result so the student gets one
+        // unified record and can overwrite CA & Exam marks onto those existing courses.
+        const existingSynced = await findActiveResultByTerm(
+          pool,
           studentId,
-          uploadedBy: req.auth!.user.id,
-          institution: metaCheck.data.institution,
-          academicYear: metaCheck.data.academicYear,
-          semester: metaCheck.data.semester,
-          gradingScaleId: assignedScale?.id ?? null,
-          originalFilename: validation.sanitizedOriginalName,
-          storedFilename: saved.storedFilename,
-          fileSizeBytes: validation.sizeBytes,
-          sha256Hash: validation.sha256,
-        });
+          metaCheck.data.academicYear,
+          metaCheck.data.semester,
+        );
+
+        let resultId: string;
+        let documentId: string;
+        let attachedToExisting = false;
+
+        if (existingSynced && existingSynced.currentDocumentId === null) {
+          const attached = await replaceResultDocument(pool, {
+            resultId: existingSynced.id,
+            studentId,
+            uploadedBy: req.auth!.user.id,
+            originalFilename: validation.sanitizedOriginalName,
+            storedFilename: saved.storedFilename,
+            fileSizeBytes: validation.sizeBytes,
+            sha256Hash: validation.sha256,
+          });
+          resultId = existingSynced.id;
+          documentId = attached.newDocumentId;
+          attachedToExisting = true;
+        } else {
+          const created = await createResultWithDocument(pool, {
+            studentId,
+            uploadedBy: req.auth!.user.id,
+            institution: metaCheck.data.institution,
+            academicYear: metaCheck.data.academicYear,
+            semester: metaCheck.data.semester,
+            gradingScaleId: assignedScale?.id ?? null,
+            originalFilename: validation.sanitizedOriginalName,
+            storedFilename: saved.storedFilename,
+            fileSizeBytes: validation.sizeBytes,
+            sha256Hash: validation.sha256,
+          });
+          resultId = created.resultId;
+          documentId = created.documentId;
+        }
+        const created = { resultId, documentId };
 
         // AI-first for digital PDFs (name & matricule redacted on server first);
         // local PDF parser runs automatically if AI is off/offline/over-limit or if PDF is scanned.
@@ -381,6 +428,7 @@ export function createResultsRouter(
         await saveExtractionResult(pool, created.resultId, extraction, {
           applySummaryMetrics: true,
         });
+        void attachedToExisting;
 
         await recordAuditEvent(pool, {
           actorUserId: req.auth!.user.id,
@@ -1000,6 +1048,118 @@ export function createResultsRouter(
     });
 
     res.status(200).json({ ok: true });
+  }));
+
+  // Batch import extracted PDF rows, overwriting CA/exam/final/grade onto existing courses
+  // in the same semester (matched by normalized course code) and inserting new ones.
+  router.post('/:id/grades/import', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid result ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+
+    const existing = await getResultDetail(pool, idCheck.data);
+    if (!existing || existing.deletedAt !== null) {
+      res.status(404).json({ error: 'Result not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (existing.studentId !== req.auth!.user.id) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'authz.denied',
+        outcome: 'denied',
+        details: { path: req.originalUrl, resultId: existing.id, reason: 'import_grades_other_student' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(403).json({ error: 'You can only import grades into your own results.', code: 'FORBIDDEN' });
+      return;
+    }
+
+    const batchSchema = z.object({
+      rows: z.array(gradeInputSchema).min(1, 'Select at least one row to import.').max(60),
+    });
+    const parsed = batchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid import rows.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    const scale = await getAssignedScaleForStudent(pool, existing.studentId);
+    const validatedRows = [];
+    for (let i = 0; i < parsed.data.rows.length; i += 1) {
+      const r = parsed.data.rows[i];
+      const scaleCheck = validateGradeAgainstScale(scale, {
+        mark: r.mark,
+        grade: r.grade,
+      });
+      if (!scaleCheck.ok) {
+        res.status(400).json({
+          error: `Row ${i + 1} (${r.courseCode}): ${scaleCheck.error}`,
+          code: 'SCALE_VALIDATION_ERROR',
+        });
+        return;
+      }
+      validatedRows.push({
+        courseCode: r.courseCode,
+        courseName: r.courseName,
+        creditValue: r.creditValue,
+        caMark: r.caMark ?? null,
+        examMark: r.examMark ?? null,
+        mark: scaleCheck.mark,
+        grade: scaleCheck.grade,
+      });
+    }
+
+    const outcome = await upsertExtractedGradesBatch(pool, existing.id, validatedRows);
+    if (!outcome.ok) {
+      res.status(outcome.code === 'NOT_FOUND' ? 404 : 409).json({
+        error: outcome.error,
+        code: outcome.code,
+      });
+      return;
+    }
+
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: existing.studentId,
+      action: 'result.grades_imported',
+      outcome: 'success',
+      details: {
+        resultId: existing.id,
+        updatedCount: outcome.updatedCount,
+        insertedCount: outcome.insertedCount,
+        institution: existing.institution,
+        academicYear: existing.academicYear,
+        semester: existing.semester,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+
+    if (outcome.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'grades_imported' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+
+    const updated = await getResultDetail(pool, existing.id);
+    res.status(200).json({
+      result: updated,
+      updatedCount: outcome.updatedCount,
+      insertedCount: outcome.insertedCount,
+    });
   }));
 
   // Add a grade row (student only; returns verified result to unverified)

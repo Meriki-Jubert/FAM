@@ -19,6 +19,11 @@ import {
   updateWrappedPeriod,
 } from '../modules/wrapped/wrapped.service.js';
 import { FOCUS_TIMEZONE } from '../modules/focus/doualaTime.js';
+import {
+  academicYearStartValue,
+  canonicalSemesterName,
+  normalizeAcademicYearKey,
+} from '../modules/wrapped/wrappedEngine.js';
 
 const uuidSchema = z.string().uuid();
 const dateKeySchema = z
@@ -26,14 +31,16 @@ const dateKeySchema = z
   .trim()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must use YYYY-MM-DD format.');
 
+const semesterEnumSchema = z.enum(['First Semester', 'Second Semester']);
+
 const createPeriodSchema = z
   .object({
     studentId: uuidSchema,
     label: z.string().trim().min(1, 'Semester label is required.').max(120),
     startDate: dateKeySchema,
     endDate: dateKeySchema,
-    academicYear: z.string().trim().max(32).nullable().optional(),
-    semesterName: z.string().trim().max(64).nullable().optional(),
+    academicYear: z.string().trim().min(4, 'Academic year is required (e.g. 2025/2026).').max(32),
+    semesterName: semesterEnumSchema,
   })
   .refine((data) => data.endDate >= data.startDate, {
     message: 'End date must be on or after the start date.',
@@ -44,8 +51,8 @@ const updatePeriodSchema = z.object({
   label: z.string().trim().min(1, 'Semester label is required.').max(120).optional(),
   startDate: dateKeySchema.optional(),
   endDate: dateKeySchema.optional(),
-  academicYear: z.string().trim().max(32).nullable().optional(),
-  semesterName: z.string().trim().max(64).nullable().optional(),
+  academicYear: z.string().trim().min(4).max(32).nullable().optional(),
+  semesterName: semesterEnumSchema.nullable().optional(),
 });
 
 export function createWrappedRouter(
@@ -133,7 +140,24 @@ export function createWrappedRouter(
     }
 
     const periods = await listWrappedPeriodsForStudent(pool, targetStudentId);
-    let selectedPeriod = periods[0] ?? null;
+    const availableAcademicYears = Array.from(
+      new Set(
+        periods
+          .map((p) => normalizeAcademicYearKey(p.academicYear))
+          .filter((y): y is string => Boolean(y)),
+      ),
+    ).sort((a, b) => academicYearStartValue(b) - academicYearStartValue(a));
+
+    const rawAcademicYear =
+      typeof req.query.academicYear === 'string' && req.query.academicYear.trim()
+        ? normalizeAcademicYearKey(req.query.academicYear)
+        : null;
+    const rawSemester =
+      typeof req.query.semester === 'string' && req.query.semester.trim()
+        ? canonicalSemesterName(req.query.semester)
+        : null;
+
+    let selectedPeriod: (typeof periods)[number] | null = periods[0] ?? null;
     if (rawPeriodId) {
       const pidCheck = uuidSchema.safeParse(rawPeriodId);
       if (!pidCheck.success) {
@@ -146,6 +170,16 @@ export function createWrappedRouter(
         return;
       }
       selectedPeriod = matched;
+    } else if (rawAcademicYear && rawSemester) {
+      selectedPeriod =
+        periods.find(
+          (p) =>
+            normalizeAcademicYearKey(p.academicYear) === rawAcademicYear &&
+            canonicalSemesterName(p.semesterName) === rawSemester,
+        ) ?? null;
+    } else if (rawAcademicYear) {
+      const inYear = periods.filter((p) => normalizeAcademicYearKey(p.academicYear) === rawAcademicYear);
+      selectedPeriod = inYear[0] ?? null;
     }
 
     const allowEarlyPreview = viewer.role === 'admin' && wantsPreview;
@@ -158,6 +192,7 @@ export function createWrappedRouter(
       timezone: FOCUS_TIMEZONE,
       students,
       selectedStudentId: targetStudentId,
+      availableAcademicYears,
       periods,
       report,
     });
@@ -183,10 +218,20 @@ export function createWrappedRouter(
       return;
     }
 
-    const period = await createWrappedPeriod(pool, {
-      ...parsed.data,
-      createdBy: req.auth!.user.id,
-    });
+    let period;
+    try {
+      period = await createWrappedPeriod(pool, {
+        ...parsed.data,
+        createdBy: req.auth!.user.id,
+      });
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      res.status(code === 'DUPLICATE_PERIOD' ? 409 : 400).json({
+        error: err instanceof Error ? err.message : 'Unable to create semester period.',
+        code: code ?? 'VALIDATION_ERROR',
+      });
+      return;
+    }
 
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
@@ -198,6 +243,8 @@ export function createWrappedRouter(
         label: period.label,
         startDate: period.startDate,
         endDate: period.endDate,
+        academicYear: period.academicYear,
+        semesterName: period.semesterName,
       },
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
@@ -238,6 +285,8 @@ export function createWrappedRouter(
           label: period.label,
           startDate: period.startDate,
           endDate: period.endDate,
+          academicYear: period.academicYear,
+          semesterName: period.semesterName,
         },
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
@@ -245,9 +294,10 @@ export function createWrappedRouter(
 
       res.status(200).json({ period });
     } catch (err) {
-      res.status(400).json({
+      const code = (err as { code?: string }).code;
+      res.status(code === 'DUPLICATE_PERIOD' ? 409 : 400).json({
         error: err instanceof Error ? err.message : 'Invalid semester date range.',
-        code: 'VALIDATION_ERROR',
+        code: code ?? 'VALIDATION_ERROR',
       });
     }
   }));

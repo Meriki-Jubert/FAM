@@ -886,3 +886,285 @@ export function buildSemesterWrappedCards(input: WrappedComputeInput): {
     cards: [introCard, ...dataCards, recapCard],
   };
 }
+
+export type CanonicalSemesterName = 'First Semester' | 'Second Semester';
+export const CANONICAL_SEMESTERS: readonly CanonicalSemesterName[] = [
+  'First Semester',
+  'Second Semester',
+] as const;
+
+/**
+ * Normalizes academic year strings like "2025-2026", "2025 / 2026", or "2025-26"
+ * into the canonical "2025/2026" form. Returns null if no valid year is present.
+ */
+export function normalizeAcademicYearKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const fullRange = /((?:19|20)\d{2})\s*[-/]\s*((?:19|20)\d{2})/.exec(trimmed);
+  if (fullRange) {
+    return `${fullRange[1]}/${fullRange[2]}`;
+  }
+
+  const shortRange = /((?:19|20)\d{2})\s*[-/]\s*(\d{2})(?!\d)/.exec(trimmed);
+  if (shortRange) {
+    const startYear = Number(shortRange[1]);
+    const century = Math.floor(startYear / 100) * 100;
+    const endTwo = Number(shortRange[2]);
+    let endYear = century + endTwo;
+    if (endYear < startYear) endYear += 100;
+    return `${startYear}/${endYear}`;
+  }
+
+  const singleYear = /((?:19|20)\d{2})/.exec(trimmed);
+  if (singleYear) {
+    const startYear = Number(singleYear[1]);
+    return `${startYear}/${startYear + 1}`;
+  }
+
+  return trimmed.replace(/\s+/g, '');
+}
+
+/**
+ * Maps semester text into strictly one of the 2 semesters per academic year.
+ * Returns null if unrecognized.
+ */
+export function canonicalSemesterName(
+  raw: string | null | undefined,
+): CanonicalSemesterName | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  if (
+    /(^|\b)(second|2nd|sem(?:ester)?\s*2|s\s*2|ii|two|spring)(\b|$)/.test(s)
+  ) {
+    return 'Second Semester';
+  }
+  if (
+    /(^|\b)(first|1st|sem(?:ester)?\s*1|s\s*1|i|one|fall|autumn)(\b|$)/.test(s)
+  ) {
+    return 'First Semester';
+  }
+  return null;
+}
+
+export function academicYearStartValue(raw: string | null | undefined): number {
+  const norm = normalizeAcademicYearKey(raw);
+  if (!norm) return 0;
+  const m = /^(\d{4})/.exec(norm);
+  return m ? Number(m[1]) : 0;
+}
+
+export function semesterOrderRank(raw: string | null | undefined): number {
+  const sem = canonicalSemesterName(raw);
+  if (sem === 'First Semester') return 1;
+  if (sem === 'Second Semester') return 2;
+  return 9;
+}
+
+export function compareAcademicTerms(
+  a: { academicYear: string; semester: string },
+  b: { academicYear: string; semester: string },
+): number {
+  const ya = academicYearStartValue(a.academicYear);
+  const yb = academicYearStartValue(b.academicYear);
+  if (ya !== yb) return ya - yb;
+  const ra = semesterOrderRank(a.semester);
+  const rb = semesterOrderRank(b.semester);
+  if (ra !== rb) return ra - rb;
+  return a.semester.localeCompare(b.semester);
+}
+
+export interface WrappedGpaSemesterLike {
+  resultId: string;
+  academicYear: string;
+  semester: string;
+  label: string;
+  gpa: number | null;
+  creditsEarned: number;
+  courses: Array<{
+    courseCode: string;
+    courseName: string;
+    grade: string;
+    gradePoint: number | null;
+    mark: number | null;
+    creditValue: number;
+    earnsCredit: boolean;
+  }>;
+}
+
+export interface WrappedGpaReportLike {
+  scale: { name: string };
+  maxGpa: number | null;
+  semesters: WrappedGpaSemesterLike[];
+  resits: Array<{ courseCode: string; effectiveStatus: string }>;
+}
+
+function toWrappedSemester(
+  sem: WrappedGpaSemesterLike,
+  rep: WrappedGpaReportLike,
+): WrappedVerifiedSemester {
+  return {
+    resultId: sem.resultId,
+    academicYear: sem.academicYear,
+    semester: sem.semester,
+    label: sem.label,
+    scaleName: rep.scale.name,
+    maxGpa: rep.maxGpa,
+    gpa: sem.gpa,
+    creditsEarned: sem.creditsEarned,
+    verifiedAtMs: null,
+    courses: sem.courses.map((c) => ({
+      courseCode: c.courseCode,
+      courseName: c.courseName,
+      grade: c.grade,
+      gradePoint: c.gradePoint,
+      mark: c.mark,
+      creditValue: c.creditValue,
+      earnsCredit: c.earnsCredit,
+    })),
+  };
+}
+
+/**
+ * Strictly matches a Wrapped period to a single verified semester result.
+ * When academicYear + semesterName are set, NEVER falls back to verified_at
+ * date windows or compiles unrelated semesters together.
+ */
+export function matchWrappedSemesterStrict(
+  reports: WrappedGpaReportLike[],
+  period: {
+    startDate: string;
+    endDate: string;
+    academicYear: string | null;
+    semesterName: string | null;
+  },
+  verifiedAtByResultId: Map<string, number>,
+): {
+  matchedSemester: WrappedVerifiedSemester | null;
+  previousSemester: WrappedVerifiedSemester | null;
+  priorCourseAttempts: Array<{
+    courseCode: string;
+    courseName: string;
+    semesterLabel: string;
+    grade: string;
+    gradePoint: number | null;
+    mark: number | null;
+  }>;
+  passedResitCount: number;
+} {
+  const passedCodes = new Set<string>();
+  for (const rep of reports) {
+    for (const r of rep.resits) {
+      if (r.effectiveStatus === 'passed') passedCodes.add(r.courseCode);
+    }
+  }
+  const passedResitCount = passedCodes.size;
+
+  const targetYear = normalizeAcademicYearKey(period.academicYear);
+  const targetSem = canonicalSemesterName(period.semesterName);
+
+  // 1. Strict match by canonical (academicYear, semester)
+  if (targetYear && targetSem) {
+    for (const rep of reports) {
+      const sorted = [...rep.semesters]
+        .filter((s) => s.courses.length > 0 || s.gpa !== null)
+        .sort(compareAcademicTerms);
+      const idx = sorted.findIndex(
+        (s) =>
+          normalizeAcademicYearKey(s.academicYear) === targetYear &&
+          canonicalSemesterName(s.semester) === targetSem,
+      );
+      if (idx >= 0) {
+        const current = sorted[idx];
+        const matched = toWrappedSemester(current, rep);
+        matched.verifiedAtMs = verifiedAtByResultId.get(current.resultId) ?? null;
+
+        const earlier = sorted.filter((s) => compareAcademicTerms(s, current) < 0);
+        const prev = earlier.length > 0 ? toWrappedSemester(earlier[earlier.length - 1], rep) : null;
+        const priorAttempts = earlier.flatMap((sem) =>
+          sem.courses.map((c) => ({
+            courseCode: c.courseCode,
+            courseName: c.courseName,
+            semesterLabel: sem.label,
+            grade: c.grade,
+            gradePoint: c.gradePoint,
+            mark: c.mark,
+          })),
+        );
+        return {
+          matchedSemester: matched,
+          previousSemester: prev,
+          priorCourseAttempts: priorAttempts,
+          passedResitCount,
+        };
+      }
+    }
+    // Never fall back to unrelated semesters by date window when year/semester are set.
+    return {
+      matchedSemester: null,
+      previousSemester: null,
+      priorCourseAttempts: [],
+      passedResitCount,
+    };
+  }
+
+  // 2. Legacy periods without year/semester metadata: match single verified result inside date window
+  const bounds = getWrappedPeriodBounds(period.startDate, period.endDate);
+  const verifiedEndMs = bounds.endMs + 60 * 24 * 60 * 60 * 1000;
+  let bestMatch: {
+    rep: WrappedGpaReportLike;
+    sorted: WrappedGpaSemesterLike[];
+    idx: number;
+    verifiedAtMs: number;
+  } | null = null;
+
+  for (const rep of reports) {
+    const sorted = [...rep.semesters]
+      .filter((s) => s.courses.length > 0 || s.gpa !== null)
+      .sort(compareAcademicTerms);
+    for (let idx = 0; idx < sorted.length; idx += 1) {
+      const sem = sorted[idx];
+      const vMs = verifiedAtByResultId.get(sem.resultId);
+      if (vMs === undefined) continue;
+      if (vMs >= bounds.startMs && vMs <= verifiedEndMs) {
+        if (!bestMatch || vMs > bestMatch.verifiedAtMs) {
+          bestMatch = { rep, sorted, idx, verifiedAtMs: vMs };
+        }
+      }
+    }
+  }
+
+  if (bestMatch) {
+    const current = bestMatch.sorted[bestMatch.idx];
+    const matched = toWrappedSemester(current, bestMatch.rep);
+    matched.verifiedAtMs = bestMatch.verifiedAtMs;
+    const earlier = bestMatch.sorted.filter((s) => compareAcademicTerms(s, current) < 0);
+    const prev =
+      earlier.length > 0 ? toWrappedSemester(earlier[earlier.length - 1], bestMatch.rep) : null;
+    const priorAttempts = earlier.flatMap((sem) =>
+      sem.courses.map((c) => ({
+        courseCode: c.courseCode,
+        courseName: c.courseName,
+        semesterLabel: sem.label,
+        grade: c.grade,
+        gradePoint: c.gradePoint,
+        mark: c.mark,
+      })),
+    );
+    return {
+      matchedSemester: matched,
+      previousSemester: prev,
+      priorCourseAttempts: priorAttempts,
+      passedResitCount,
+    };
+  }
+
+  return {
+    matchedSemester: null,
+    previousSemester: null,
+    priorCourseAttempts: [],
+    passedResitCount,
+  };
+}

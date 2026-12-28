@@ -165,6 +165,14 @@ export interface ScaleGpaReport {
   warnings: DiscrepancyWarning[];
 }
 
+export function isUngradedPlaceholder(entry: {
+  grade: string;
+  examMark: number | null;
+  mark: number | null;
+}): boolean {
+  return entry.grade.trim() === '' && entry.examMark === null && entry.mark === null;
+}
+
 export function normalizeEarnsCreditMap(
   raw: Record<string, unknown> | null | undefined,
 ): Record<string, boolean> {
@@ -441,6 +449,11 @@ export function buildScaleGpaReport(input: {
     const evaluatedCourses: EvaluatedCourseAttempt[] = [];
 
     for (const g of sem.grades) {
+      // Registered courses synced from Academics have empty exam/final/grade until results are posted.
+      // Never let ungraded placeholder rows corrupt GPA, credits, weak courses, or resits.
+      if (isUngradedPlaceholder(g)) {
+        continue;
+      }
       const cleanCode = g.courseCode.trim().toUpperCase();
       const cleanGrade = g.grade.trim().toUpperCase();
       const gp = resolveGradePoint({ grade: cleanGrade, mark: g.mark }, scale);

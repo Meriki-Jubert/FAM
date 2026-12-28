@@ -3,11 +3,16 @@ import { describe, it } from 'node:test';
 import { doualaLocalMidnightUtcMs } from '../server/modules/focus/doualaTime.js';
 import {
   buildSemesterWrappedCards,
+  canonicalSemesterName,
+  compareAcademicTerms,
   computeBestStreakInPeriod,
   findBiggestCourseJump,
   getDaysUntilUnlock,
   getWrappedPeriodBounds,
   isWrappedUnlocked,
+  matchWrappedSemesterStrict,
+  normalizeAcademicYearKey,
+  type WrappedGpaReportLike,
   type WrappedSessionInput,
   type WrappedVerifiedSemester,
 } from '../server/modules/wrapped/wrappedEngine.js';
@@ -230,5 +235,132 @@ describe('Phase 9 Semester Wrapped Engine', () => {
       ['2026-10-09', 1500], // Fri
     ]);
     assert.equal(computeBestStreakInPeriod(map, '2026-10-01', '2026-10-31'), 4);
+  });
+
+  it('normalizes academic year keys and maps strictly to 2 semesters per year', () => {
+    assert.equal(normalizeAcademicYearKey('2025-2026'), '2025/2026');
+    assert.equal(normalizeAcademicYearKey('2025 / 26'), '2025/2026');
+    assert.equal(normalizeAcademicYearKey('2025'), '2025/2026');
+    assert.equal(normalizeAcademicYearKey('   '), null);
+
+    assert.equal(canonicalSemesterName('First Semester'), 'First Semester');
+    assert.equal(canonicalSemesterName('Semester 1'), 'First Semester');
+    assert.equal(canonicalSemesterName('1st Sem'), 'First Semester');
+    assert.equal(canonicalSemesterName('Second Semester'), 'Second Semester');
+    assert.equal(canonicalSemesterName('Sem 2'), 'Second Semester');
+    assert.equal(canonicalSemesterName('Summer Resit'), null);
+
+    const terms = [
+      { academicYear: '2025/2026', semester: 'Second Semester' },
+      { academicYear: '2024/2025', semester: 'Second Semester' },
+      { academicYear: '2025/2026', semester: 'First Semester' },
+      { academicYear: '2024/2025', semester: 'First Semester' },
+    ];
+    terms.sort(compareAcademicTerms);
+    assert.deepEqual(terms, [
+      { academicYear: '2024/2025', semester: 'First Semester' },
+      { academicYear: '2024/2025', semester: 'Second Semester' },
+      { academicYear: '2025/2026', semester: 'First Semester' },
+      { academicYear: '2025/2026', semester: 'Second Semester' },
+    ]);
+  });
+
+  it('strictly matches Wrapped to (academicYear, semester) without verified_at fallback and orders prior term across years', () => {
+    const reports: WrappedGpaReportLike[] = [
+      {
+        scale: { name: 'UB /4.0' },
+        maxGpa: 4,
+        resits: [{ courseCode: 'CSC101', effectiveStatus: 'passed' }],
+        semesters: [
+          {
+            resultId: 'res-24-s2',
+            academicYear: '2024-2025',
+            semester: 'Sem 2',
+            label: '2024-2025 · Sem 2',
+            gpa: 2.9,
+            creditsEarned: 15,
+            courses: [
+              {
+                courseCode: 'CSC101',
+                courseName: 'Intro CS',
+                grade: 'D',
+                gradePoint: 1.0,
+                mark: 42,
+                creditValue: 3,
+                earnsCredit: false,
+              },
+            ],
+          },
+          {
+            resultId: 'res-25-s1',
+            academicYear: '2025/2026',
+            semester: 'First Semester',
+            label: '2025/2026 · First Semester',
+            gpa: 3.4,
+            creditsEarned: 18,
+            courses: [
+              {
+                courseCode: 'CSC101',
+                courseName: 'Intro CS',
+                grade: 'B+',
+                gradePoint: 3.5,
+                mark: 75,
+                creditValue: 3,
+                earnsCredit: true,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const verifiedAt = new Map<string, number>([
+      ['res-24-s2', watMs(2025, 7, 15)],
+      ['res-25-s1', watMs(2026, 2, 10)],
+    ]);
+
+    // 1. Strict match finds exact semester and picks 2024/2025 Sem 2 as previous semester
+    const hit = matchWrappedSemesterStrict(
+      reports,
+      {
+        startDate: '2025-09-01',
+        endDate: '2026-01-31',
+        academicYear: '2025-2026',
+        semesterName: 'Semester 1',
+      },
+      verifiedAt,
+    );
+    assert.equal(hit.matchedSemester?.resultId, 'res-25-s1');
+    assert.equal(hit.previousSemester?.resultId, 'res-24-s2');
+    assert.equal(hit.priorCourseAttempts.length, 1);
+    assert.equal(hit.passedResitCount, 1);
+
+    // 2. Unmatched (year, semester) MUST NOT fall back to res-25-s1 even when verified_at is inside window
+    const miss = matchWrappedSemesterStrict(
+      reports,
+      {
+        startDate: '2026-01-01',
+        endDate: '2026-06-30',
+        academicYear: '2025/2026',
+        semesterName: 'Second Semester',
+      },
+      verifiedAt,
+    );
+    assert.equal(miss.matchedSemester, null);
+    assert.equal(miss.previousSemester, null);
+    assert.equal(miss.priorCourseAttempts.length, 0);
+
+    // 3. Legacy period with no year/semester metadata still falls back to verified_at window
+    const legacy = matchWrappedSemesterStrict(
+      reports,
+      {
+        startDate: '2026-01-01',
+        endDate: '2026-06-30',
+        academicYear: null,
+        semesterName: null,
+      },
+      verifiedAt,
+    );
+    assert.equal(legacy.matchedSemester?.resultId, 'res-25-s1');
   });
 });

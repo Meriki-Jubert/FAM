@@ -66,6 +66,20 @@ export function computeGradeFlags(
   }
   if (!entry.grade || !entry.grade.trim()) missing.push('grade');
 
+  const isPendingExam =
+    (entry.examMark === null || entry.examMark === undefined) &&
+    (entry.finalMark === null || entry.finalMark === undefined) &&
+    (!entry.grade || !entry.grade.trim());
+
+  if (isPendingExam) {
+    flags.push({
+      code: 'MISSING_FIELDS',
+      severity: 'warning',
+      message: 'Exam mark and final grade pending.',
+    });
+    return flags;
+  }
+
   if (missing.length > 0) {
     flags.push({
       code: 'MISSING_FIELDS',

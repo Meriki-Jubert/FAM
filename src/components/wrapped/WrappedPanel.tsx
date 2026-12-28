@@ -24,8 +24,49 @@ interface WrappedApiResponse {
   timezone: string;
   students: StudentSummary[];
   selectedStudentId: string | null;
+  availableAcademicYears?: string[];
   periods: WrappedPeriodDTO[];
   report: WrappedReportDTO | null;
+}
+
+type CanonicalSemester = 'First Semester' | 'Second Semester';
+const TWO_SEMESTERS: readonly CanonicalSemester[] = ['First Semester', 'Second Semester'] as const;
+
+function normalizeYearUi(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const full = /((?:19|20)\d{2})\s*[-/]\s*((?:19|20)\d{2})/.exec(trimmed);
+  if (full) return `${full[1]}/${full[2]}`;
+  const short = /((?:19|20)\d{2})\s*[-/]\s*(\d{2})(?!\d)/.exec(trimmed);
+  if (short) {
+    const start = Number(short[1]);
+    let end = Math.floor(start / 100) * 100 + Number(short[2]);
+    if (end < start) end += 100;
+    return `${start}/${end}`;
+  }
+  const single = /((?:19|20)\d{2})/.exec(trimmed);
+  if (single) {
+    const start = Number(single[1]);
+    return `${start}/${start + 1}`;
+  }
+  return trimmed;
+}
+
+function canonicalSemUi(raw: string | null | undefined): CanonicalSemester | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (/(^|\b)(second|2nd|sem(?:ester)?\s*2|s\s*2|ii|two|spring)(\b|$)/.test(s)) {
+    return 'Second Semester';
+  }
+  if (/(^|\b)(first|1st|sem(?:ester)?\s*1|s\s*1|i|one|fall|autumn)(\b|$)/.test(s)) {
+    return 'First Semester';
+  }
+  return null;
+}
+
+function defaultAcademicYearUi(): string {
+  const y = new Date().getFullYear();
+  return `${y - 1}/${y}`;
 }
 
 interface WrappedPanelProps {
@@ -39,6 +80,8 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [periods, setPeriods] = useState<WrappedPeriodDTO[]>([]);
+  const [selectedYear, setSelectedYear] = useState<string>('');
+  const [selectedSemester, setSelectedSemester] = useState<CanonicalSemester>('First Semester');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
   const [report, setReport] = useState<WrappedReportDTO | null>(null);
   const [previewEarly, setPreviewEarly] = useState(false);
@@ -56,8 +99,8 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
   const [formLabel, setFormLabel] = useState('');
   const [formStartDate, setFormStartDate] = useState('');
   const [formEndDate, setFormEndDate] = useState('');
-  const [formAcademicYear, setFormAcademicYear] = useState('');
-  const [formSemesterName, setFormSemesterName] = useState('');
+  const [formAcademicYear, setFormAcademicYear] = useState(defaultAcademicYearUi());
+  const [formSemesterName, setFormSemesterName] = useState<CanonicalSemester>('First Semester');
   const [submittingPeriod, setSubmittingPeriod] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -66,13 +109,23 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
   const [dragOffsetX, setDragOffsetX] = useState(0);
 
   const loadWrapped = useCallback(
-    async (opts?: { studentId?: string; periodId?: string; preview?: boolean }) => {
+    async (opts?: {
+      studentId?: string;
+      periodId?: string;
+      academicYear?: string;
+      semester?: CanonicalSemester;
+      preview?: boolean;
+    }) => {
       setLoading(true);
       setError(null);
       try {
         const params = new URLSearchParams();
         if (!isStudent && opts?.studentId) params.set('studentId', opts.studentId);
         if (opts?.periodId) params.set('periodId', opts.periodId);
+        else if (opts?.academicYear) {
+          params.set('academicYear', opts.academicYear);
+          if (opts?.semester) params.set('semester', opts.semester);
+        }
         if (isAdmin && opts?.preview) params.set('preview', '1');
         const qs = params.toString();
         const data = await apiRequest<WrappedApiResponse>(`/api/wrapped${qs ? `?${qs}` : ''}`);
@@ -80,7 +133,22 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
         setSelectedStudentId(data.selectedStudentId ?? '');
         setPeriods(data.periods);
         setReport(data.report);
-        setSelectedPeriodId(data.report?.period.id ?? data.periods[0]?.id ?? '');
+
+        const active = data.report?.period ?? null;
+        if (opts?.academicYear && opts?.semester && !active) {
+          setSelectedYear(normalizeYearUi(opts.academicYear));
+          setSelectedSemester(opts.semester);
+          setSelectedPeriodId('');
+        } else if (active) {
+          setSelectedYear(normalizeYearUi(active.academicYear));
+          setSelectedSemester(canonicalSemUi(active.semesterName) ?? 'First Semester');
+          setSelectedPeriodId(active.id);
+        } else {
+          const fallback = data.periods[0] ?? null;
+          setSelectedYear(normalizeYearUi(fallback?.academicYear));
+          setSelectedSemester(canonicalSemUi(fallback?.semesterName) ?? 'First Semester');
+          setSelectedPeriodId(fallback?.id ?? '');
+        }
         setCardIndex(0);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Unable to load Semester Wrapped.');
@@ -94,6 +162,34 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
   useEffect(() => {
     void loadWrapped();
   }, [loadWrapped]);
+
+  const yearOptions = Array.from(
+    new Set(
+      periods
+        .map((p) => normalizeYearUi(p.academicYear))
+        .filter((y) => Boolean(y)),
+    ),
+  ).sort((a, b) => {
+    const ya = Number((/^(\d{4})/.exec(a) ?? [])[1] ?? 0);
+    const yb = Number((/^(\d{4})/.exec(b) ?? [])[1] ?? 0);
+    return yb - ya;
+  });
+
+  const periodForSlot = (year: string, semester: CanonicalSemester): WrappedPeriodDTO | null => {
+    const normYear = normalizeYearUi(year);
+    if (!normYear) return null;
+    return (
+      periods.find(
+        (p) =>
+          normalizeYearUi(p.academicYear) === normYear &&
+          canonicalSemUi(p.semesterName) === semester,
+      ) ?? null
+    );
+  };
+
+  const legacyPeriods = periods.filter(
+    (p) => !normalizeYearUi(p.academicYear) || !canonicalSemUi(p.semesterName),
+  );
 
   const cards = report?.cards ?? [];
   const activeCard: WrappedCardDTO | null = cards[cardIndex] ?? null;
@@ -153,25 +249,29 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
     }
   };
 
-  const openNewPeriodForm = () => {
+  const openNewPeriodForm = (prefillYear?: string, prefillSem?: CanonicalSemester) => {
+    const year = prefillYear || selectedYear || defaultAcademicYearUi();
+    const sem = prefillSem || selectedSemester || 'First Semester';
     setEditingPeriodId(null);
-    setFormLabel('');
+    setFormAcademicYear(year);
+    setFormSemesterName(sem);
+    setFormLabel(`${sem} · ${year}`);
     setFormStartDate('');
     setFormEndDate('');
-    setFormAcademicYear('');
-    setFormSemesterName('');
     setShowPeriodForm(true);
     setNotice(null);
     setError(null);
   };
 
   const openEditPeriodForm = (period: WrappedPeriodDTO) => {
+    const year = normalizeYearUi(period.academicYear) || defaultAcademicYearUi();
+    const sem = canonicalSemUi(period.semesterName) ?? 'First Semester';
     setEditingPeriodId(period.id);
     setFormLabel(period.label);
     setFormStartDate(period.startDate);
     setFormEndDate(period.endDate);
-    setFormAcademicYear(period.academicYear ?? '');
-    setFormSemesterName(period.semesterName ?? '');
+    setFormAcademicYear(year);
+    setFormSemesterName(sem);
     setShowPeriodForm(true);
     setNotice(null);
     setError(null);
@@ -180,16 +280,21 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
   const handleSubmitPeriod = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedStudentId) return;
+    const normYear = normalizeYearUi(formAcademicYear);
+    if (!normYear) {
+      setError('Enter an academic year like 2025/2026.');
+      return;
+    }
     setSubmittingPeriod(true);
     setError(null);
     setNotice(null);
     try {
       const payload = {
-        label: formLabel.trim(),
+        label: formLabel.trim() || `${formSemesterName} · ${normYear}`,
         startDate: formStartDate,
         endDate: formEndDate,
-        academicYear: formAcademicYear.trim() || null,
-        semesterName: formSemesterName.trim() || null,
+        academicYear: normYear,
+        semesterName: formSemesterName,
       };
       let savedId = editingPeriodId ?? '';
       if (editingPeriodId) {
@@ -233,6 +338,43 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
     }
   };
 
+  const handleSelectYear = (nextYear: string) => {
+    setSelectedYear(nextYear);
+    setPreviewEarly(false);
+    const matching =
+      periodForSlot(nextYear, selectedSemester) ??
+      periodForSlot(nextYear, 'First Semester') ??
+      periodForSlot(nextYear, 'Second Semester');
+    if (matching) {
+      const sem = canonicalSemUi(matching.semesterName) ?? 'First Semester';
+      setSelectedSemester(sem);
+      setSelectedPeriodId(matching.id);
+      void loadWrapped({ studentId: selectedStudentId, periodId: matching.id, preview: false });
+    } else {
+      setSelectedPeriodId('');
+      setReport(null);
+      void loadWrapped({
+        studentId: selectedStudentId,
+        academicYear: nextYear,
+        semester: selectedSemester,
+        preview: false,
+      });
+    }
+  };
+
+  const handleSelectSemester = (nextSem: CanonicalSemester) => {
+    setSelectedSemester(nextSem);
+    setPreviewEarly(false);
+    const matching = periodForSlot(selectedYear, nextSem);
+    if (matching) {
+      setSelectedPeriodId(matching.id);
+      void loadWrapped({ studentId: selectedStudentId, periodId: matching.id, preview: false });
+    } else {
+      setSelectedPeriodId('');
+      setReport(null);
+    }
+  };
+
   const activePeriod = report?.period ?? periods.find((p) => p.id === selectedPeriodId) ?? null;
 
   return (
@@ -243,7 +385,7 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             Semester Wrapped
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Unlocks after the semester end date · Africa/Douala
+            One wrapped per finished semester · 2 semesters per academic year · Africa/Douala
           </p>
         </div>
 
@@ -268,34 +410,45 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             </select>
           )}
 
-          {periods.length > 0 && (
+          {yearOptions.length > 0 && (
             <select
-              aria-label="Select semester"
-              value={selectedPeriodId}
-              onChange={(e) => {
-                const nextPeriodId = e.target.value;
-                setSelectedPeriodId(nextPeriodId);
-                void loadWrapped({
-                  studentId: selectedStudentId,
-                  periodId: nextPeriodId,
-                  preview: previewEarly,
-                });
-              }}
-              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              aria-label="Select academic year"
+              value={selectedYear}
+              onChange={(e) => handleSelectYear(e.target.value)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
             >
-              {periods.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                  {p.unlocked ? '' : ' (locked)'}
+              {yearOptions.map((year) => (
+                <option key={year} value={year}>
+                  {year}
                 </option>
               ))}
+            </select>
+          )}
+
+          {yearOptions.length > 0 && (
+            <select
+              aria-label="Select semester"
+              value={selectedSemester}
+              onChange={(e) => handleSelectSemester(e.target.value as CanonicalSemester)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              {TWO_SEMESTERS.map((sem) => {
+                const slot = periodForSlot(selectedYear, sem);
+                const suffix = !slot ? ' (no dates)' : slot.unlocked ? '' : ' (locked)';
+                return (
+                  <option key={sem} value={sem}>
+                    {sem}
+                    {suffix}
+                  </option>
+                );
+              })}
             </select>
           )}
 
           {isAdmin && selectedStudentId && (
             <button
               type="button"
-              onClick={openNewPeriodForm}
+              onClick={() => openNewPeriodForm()}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-medium text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
@@ -304,6 +457,26 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
           )}
         </div>
       </div>
+
+      {/* Legacy selector only if old records exist without academicYear/semester metadata */}
+      {legacyPeriods.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <span>Older semester entries missing Academic Year / Semester:</span>
+          {legacyPeriods.map((lp) => (
+            <button
+              key={lp.id}
+              type="button"
+              onClick={() => {
+                setSelectedPeriodId(lp.id);
+                void loadWrapped({ studentId: selectedStudentId, periodId: lp.id, preview: previewEarly });
+              }}
+              className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
+            >
+              {lp.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div
@@ -342,6 +515,51 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             </button>
           </div>
 
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Academic Year
+              </span>
+              <input
+                required
+                type="text"
+                maxLength={32}
+                placeholder="e.g. 2025/2026"
+                value={formAcademicYear}
+                onChange={(e) => {
+                  const nextYear = e.target.value;
+                  setFormAcademicYear(nextYear);
+                  if (!editingPeriodId) {
+                    const norm = normalizeYearUi(nextYear);
+                    if (norm) setFormLabel(`${formSemesterName} · ${norm}`);
+                  }
+                }}
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Semester (2 per year)
+              </span>
+              <select
+                required
+                value={formSemesterName}
+                onChange={(e) => {
+                  const nextSem = e.target.value as CanonicalSemester;
+                  setFormSemesterName(nextSem);
+                  if (!editingPeriodId) {
+                    const norm = normalizeYearUi(formAcademicYear) || formAcademicYear.trim();
+                    setFormLabel(norm ? `${nextSem} · ${norm}` : nextSem);
+                  }
+                }}
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="First Semester">First Semester</option>
+                <option value="Second Semester">Second Semester</option>
+              </select>
+            </label>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <label className="block space-y-1.5 sm:col-span-1">
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Label</span>
@@ -349,7 +567,7 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
                 required
                 type="text"
                 maxLength={120}
-                placeholder="e.g. Semester 1 · 2026/2027"
+                placeholder="e.g. First Semester · 2025/2026"
                 value={formLabel}
                 onChange={(e) => setFormLabel(e.target.value)}
                 className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
@@ -381,35 +599,6 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             </label>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Match Academic Year (optional)
-              </span>
-              <input
-                type="text"
-                maxLength={32}
-                placeholder="e.g. 2025-2026"
-                value={formAcademicYear}
-                onChange={(e) => setFormAcademicYear(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Match Semester Name (optional)
-              </span>
-              <input
-                type="text"
-                maxLength={64}
-                placeholder="e.g. Semester 1"
-                value={formSemesterName}
-                onChange={(e) => setFormSemesterName(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
-            </label>
-          </div>
-
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
               type="submit"
@@ -429,6 +618,14 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             <span className="font-semibold text-slate-900 dark:text-slate-100">
               {activePeriod.label}
             </span>
+            {activePeriod.academicYear && activePeriod.semesterName && (
+              <>
+                <span className="mx-2 text-slate-400">·</span>
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {activePeriod.academicYear} ({activePeriod.semesterName})
+                </span>
+              </>
+            )}
             <span className="mx-2 text-slate-400">·</span>
             <span className="font-mono text-xs tabular-nums">
               {activePeriod.startDate} to {activePeriod.endDate}
@@ -517,9 +714,28 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
             {isAdmin
-              ? 'Use Add semester above to set the start and end dates for this student.'
+              ? 'Use Add semester above to set the Academic Year, First/Second Semester, and start/end dates.'
               : 'Ask the family administrator to set your semester start and end dates.'}
           </p>
+        </div>
+      ) : !report && selectedYear ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            No dates set for {selectedYear} · {selectedSemester}
+          </p>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            Semester Wrapped unlocks strictly after a semester ends.
+          </p>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => openNewPeriodForm(selectedYear, selectedSemester)}
+              className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-5 text-sm font-medium text-white hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Set dates for {selectedSemester}
+            </button>
+          )}
         </div>
       ) : report && !report.unlocked && !report.isPreview ? (
         <div className="mx-auto max-w-lg rounded-3xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
@@ -530,7 +746,7 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             {report.period.label} is still in progress
           </h2>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            Wrapped unlocks after{' '}
+            Wrapped applies only to finished semesters. Unlocks after{' '}
             <span className="font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
               {report.period.endDate}
             </span>{' '}
@@ -557,10 +773,10 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
       ) : report && !report.hasAnyData ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            No highlights to show yet
+            No highlights for {report.period.academicYear ?? ''} {report.period.semesterName ?? report.period.label}
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            No focus sessions or verified results were recorded between {report.period.startDate} and {report.period.endDate}.
+            No focus sessions ({report.period.startDate} to {report.period.endDate}) or verified graded results matching this exact semester were found.
           </p>
         </div>
       ) : activeCard ? (

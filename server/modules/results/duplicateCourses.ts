@@ -81,3 +81,131 @@ export function formatDuplicateVerifyError(groups: ReadonlyArray<DuplicateCourse
     .join('; ');
   return `Cannot verify result with duplicate course codes: ${summary}. Remove or edit the duplicate row first.`;
 }
+
+/**
+ * Punctuation/space-insensitive key so "CSC 201" matches "CSC201" when merging PDF imports
+ * onto courses synced from Academics.
+ */
+export function courseCodeMatchKey(code: string | null | undefined): string {
+  return (code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export interface ExistingGradeForMerge {
+  id: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  grade: string;
+}
+
+export interface IncomingGradeForMerge {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  caMark?: number | null;
+  examMark?: number | null;
+  mark: number | null;
+  grade: string;
+}
+
+export type PlannedGradeMergeOp =
+  | {
+      kind: 'update';
+      existingId: string;
+      values: {
+        courseCode: string;
+        courseName: string;
+        creditValue: number;
+        caMark: number | null;
+        examMark: number | null;
+        mark: number | null;
+        grade: string;
+      };
+    }
+  | {
+      kind: 'insert';
+      values: {
+        courseCode: string;
+        courseName: string;
+        creditValue: number;
+        caMark: number | null;
+        examMark: number | null;
+        mark: number | null;
+        grade: string;
+      };
+    };
+
+/**
+ * Matches incoming PDF rows against existing semester courses by normalized code.
+ * - Duplicates inside the incoming batch itself are rejected.
+ * - Matches against an existing course produce an 'update' op that overwrites CA/exam/final/grade
+ *   (preserving an existing CA/exam/final value only when the incoming PDF row leaves it null).
+ * - Unmatched rows produce an 'insert' op.
+ */
+export function planExtractedGradeUpserts(
+  existing: ReadonlyArray<ExistingGradeForMerge>,
+  incoming: ReadonlyArray<IncomingGradeForMerge>,
+): { ok: true; ops: PlannedGradeMergeOp[] } | { ok: false; error: string } {
+  const seenBatch = new Map<string, number>();
+  for (let i = 0; i < incoming.length; i += 1) {
+    const key = courseCodeMatchKey(incoming[i].courseCode);
+    if (!key) {
+      return { ok: false, error: `Incoming row ${i + 1} is missing a course code.` };
+    }
+    const prev = seenBatch.get(key);
+    if (prev !== undefined) {
+      return {
+        ok: false,
+        error: `Duplicate course code ${normalizeCourseCode(incoming[i].courseCode)} in import batch (rows ${prev + 1} and ${i + 1}).`,
+      };
+    }
+    seenBatch.set(key, i);
+  }
+
+  const existingByKey = new Map<string, ExistingGradeForMerge>();
+  for (const row of existing) {
+    const key = courseCodeMatchKey(row.courseCode);
+    if (key && !existingByKey.has(key)) {
+      existingByKey.set(key, row);
+    }
+  }
+
+  const ops: PlannedGradeMergeOp[] = incoming.map((item) => {
+    const key = courseCodeMatchKey(item.courseCode);
+    const matched = existingByKey.get(key);
+    const normalizedCode = normalizeCourseCode(item.courseCode);
+    if (matched) {
+      return {
+        kind: 'update',
+        existingId: matched.id,
+        values: {
+          courseCode: matched.courseCode || normalizedCode,
+          courseName: item.courseName.trim() || matched.courseName,
+          creditValue: item.creditValue >= 0 ? item.creditValue : matched.creditValue,
+          caMark: item.caMark !== undefined && item.caMark !== null ? item.caMark : matched.caMark,
+          examMark:
+            item.examMark !== undefined && item.examMark !== null ? item.examMark : matched.examMark,
+          mark: item.mark !== undefined && item.mark !== null ? item.mark : matched.mark,
+          grade: item.grade.trim() || matched.grade,
+        },
+      };
+    }
+    return {
+      kind: 'insert',
+      values: {
+        courseCode: normalizedCode,
+        courseName: item.courseName.trim(),
+        creditValue: item.creditValue,
+        caMark: item.caMark ?? null,
+        examMark: item.examMark ?? null,
+        mark: item.mark,
+        grade: item.grade.trim(),
+      },
+    };
+  });
+
+  return { ok: true, ops };
+}

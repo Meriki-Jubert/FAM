@@ -96,33 +96,47 @@ export function ResultDetailView({
   const [deletingGrade, setDeletingGrade] = useState(false);
 
   const normalizeCode = (code: string | null | undefined) => (code ?? '').trim().toUpperCase();
+  const matchCodeKey = (code: string | null | undefined) =>
+    (code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
   const getExtractedDuplicateMap = (detail: AcademicResultDetail): Map<number, string> => {
     const rows = detail.extractionSummary?.rows ?? [];
-    const savedByCode = new Map<string, number>();
-    detail.grades.forEach((g, idx) => {
-      const code = normalizeCode(g.courseCode);
-      if (code && !savedByCode.has(code)) savedByCode.set(code, idx + 1);
-    });
-
-    const firstExtractedByCode = new Map<string, number>();
+    const firstExtractedByKey = new Map<string, number>();
     const warnings = new Map<number, string>();
     rows.forEach((row, idx) => {
-      const code = normalizeCode(row.courseCode);
-      if (!code) return;
-      const savedRow = savedByCode.get(code);
-      if (savedRow !== undefined) {
-        warnings.set(idx, `Duplicate: ${code} is already saved on row ${savedRow}.`);
-        return;
-      }
-      const earlierIdx = firstExtractedByCode.get(code);
+      const key = matchCodeKey(row.courseCode);
+      if (!key) return;
+      const earlierIdx = firstExtractedByKey.get(key);
       if (earlierIdx !== undefined) {
-        warnings.set(idx, `Duplicate of extracted row ${earlierIdx + 1} (${code}).`);
+        warnings.set(
+          idx,
+          `Duplicate of extracted row ${earlierIdx + 1} (${normalizeCode(row.courseCode)}).`,
+        );
       } else {
-        firstExtractedByCode.set(code, idx);
+        firstExtractedByKey.set(key, idx);
       }
     });
     return warnings;
+  };
+
+  const getExtractedUpdateMap = (detail: AcademicResultDetail): Map<number, { rowNumber: number; gradeId: string; isPending: boolean }> => {
+    const rows = detail.extractionSummary?.rows ?? [];
+    const savedByKey = new Map<string, { rowNumber: number; gradeId: string; isPending: boolean }>();
+    detail.grades.forEach((g, idx) => {
+      const key = matchCodeKey(g.courseCode);
+      if (key && !savedByKey.has(key)) {
+        const isPending = g.examMark === null && g.mark === null && g.grade.trim() === '';
+        savedByKey.set(key, { rowNumber: idx + 1, gradeId: g.id, isPending });
+      }
+    });
+    const updates = new Map<number, { rowNumber: number; gradeId: string; isPending: boolean }>();
+    rows.forEach((row, idx) => {
+      const key = matchCodeKey(row.courseCode);
+      if (!key) return;
+      const match = savedByKey.get(key);
+      if (match) updates.set(idx, match);
+    });
+    return updates;
   };
 
   const syncSelectedExtracted = (detail: AcademicResultDetail) => {
@@ -206,16 +220,36 @@ export function ResultDetailView({
   };
 
   const prefillFromExtracted = (row: ExtractedCourseRow) => {
-    setEditingGradeId(null);
-    setCourseCode(row.courseCode ?? '');
-    setCourseName(row.courseName ?? '');
-    setCreditValue(row.creditValue !== null ? String(row.creditValue) : '');
-    setCaMark(row.caMark !== null ? String(row.caMark) : '');
+    const key = matchCodeKey(row.courseCode);
+    const existingMatch = key
+      ? result?.grades.find((g) => matchCodeKey(g.courseCode) === key)
+      : undefined;
+    setEditingGradeId(existingMatch?.id ?? null);
+    setCourseCode(existingMatch?.courseCode ?? row.courseCode ?? '');
+    setCourseName(row.courseName ?? existingMatch?.courseName ?? '');
+    setCreditValue(
+      row.creditValue !== null
+        ? String(row.creditValue)
+        : existingMatch
+          ? String(existingMatch.creditValue)
+          : '',
+    );
+    setCaMark(
+      row.caMark !== null
+        ? String(row.caMark)
+        : existingMatch?.caMark !== null && existingMatch?.caMark !== undefined
+          ? String(existingMatch.caMark)
+          : '',
+    );
     setExamMark(row.examMark !== null ? String(row.examMark) : '');
     setMark(row.finalMark !== null ? String(row.finalMark) : '');
     setGrade(row.grade ?? (isLetterScale && letterOptions.length > 0 ? letterOptions[0] : ''));
     setGradeError(null);
-    setFeedback('Loaded extracted row into the form. Review carefully before saving — extracted grades are never auto-verified.');
+    setFeedback(
+      existingMatch
+        ? `Loaded ${existingMatch.courseCode} to update existing row with PDF marks. Review carefully before saving.`
+        : 'Loaded extracted row into the form. Review carefully before saving — extracted grades are never auto-verified.',
+    );
     const formEl = document.getElementById('gr-code');
     formEl?.focus();
   };
@@ -420,67 +454,78 @@ export function ResultDetailView({
     setImportingSelected(true);
     setError(null);
     setFeedback(null);
-    let imported = 0;
-    const failures: string[] = [];
-    const importedCodes = new Map<string, number>();
-    let latest: AcademicResultDetail | null = null;
+
+    const payloadRows: Array<{
+      courseCode: string;
+      courseName: string;
+      creditValue: number;
+      caMark: number | null;
+      examMark: number | null;
+      mark: number | null;
+      grade: string;
+    }> = [];
+    const skipped: string[] = [];
 
     for (const { row, idx } of selectedEntries) {
       const code = normalizeCode(row.courseCode);
       if (dupMap.has(idx)) {
-        failures.push(`Row ${idx + 1} (${code || 'unknown'}): ${dupMap.get(idx)}`);
-        continue;
-      }
-      if (code && importedCodes.has(code)) {
-        failures.push(`Row ${idx + 1} (${code}): duplicates extracted row ${importedCodes.get(code)! + 1}.`);
+        skipped.push(`Row ${idx + 1} (${code || 'unknown'}): ${dupMap.get(idx)}`);
         continue;
       }
       if (!row.courseCode || !row.courseName || row.creditValue === null || !row.grade) {
-        failures.push(`Row ${idx + 1} (${row.courseCode ?? 'Row'}): missing required fields (load into form to complete)`);
+        skipped.push(`Row ${idx + 1} (${row.courseCode ?? 'Row'}): missing required fields (load into form to complete)`);
         continue;
       }
-      try {
-        const res = await apiRequest<{ result: AcademicResultDetail }>(
-          `/api/results/${result.id}/grades`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              courseCode: row.courseCode,
-              courseName: row.courseName,
-              creditValue: row.creditValue,
-              caMark: row.caMark,
-              examMark: row.examMark,
-              mark: row.finalMark,
-              grade: row.grade,
-            }),
-          },
-        );
-        latest = res.result;
-        if (code) importedCodes.set(code, idx);
-        imported += 1;
-      } catch (err) {
-        failures.push(
-          `Row ${idx + 1} (${row.courseCode}): ${err instanceof ApiError ? err.message : 'failed to save'}`,
-        );
-      }
+      payloadRows.push({
+        courseCode: row.courseCode,
+        courseName: row.courseName,
+        creditValue: row.creditValue,
+        caMark: row.caMark,
+        examMark: row.examMark,
+        mark: row.finalMark,
+        grade: row.grade,
+      });
     }
 
-    if (latest) {
-      setResult(latest);
-      syncSelectedExtracted(latest);
-      onChanged();
+    if (payloadRows.length === 0) {
+      setError(`Could not import: ${skipped.join(' · ')}`);
+      setImportingSelected(false);
+      return;
     }
-    if (imported > 0) {
+
+    try {
+      const res = await apiRequest<{
+        result: AcademicResultDetail;
+        updatedCount: number;
+        insertedCount: number;
+      }>(`/api/results/${result.id}/grades/import`, {
+        method: 'POST',
+        body: JSON.stringify({ rows: payloadRows }),
+      });
+      setResult(res.result);
+      syncSelectedExtracted(res.result);
+      onChanged();
+
+      const parts: string[] = [];
+      if (res.updatedCount > 0) {
+        parts.push(`updated ${res.updatedCount} existing course${res.updatedCount === 1 ? '' : 's'}`);
+      }
+      if (res.insertedCount > 0) {
+        parts.push(`added ${res.insertedCount} new course${res.insertedCount === 1 ? '' : 's'}`);
+      }
       setFeedback(
-        `Imported ${imported} course ${imported === 1 ? 'row' : 'rows'} as Unverified. Review any flags before clicking Verify grades.${
-          failures.length > 0 ? ` Skipped ${failures.length}.` : ''
+        `${parts.length > 0 ? parts.join(' and ').replace(/^./, (c) => c.toUpperCase()) : 'Imported rows'} as Unverified. Review any flags before clicking Verify grades.${
+          skipped.length > 0 ? ` Skipped ${skipped.length}.` : ''
         }`,
       );
+      if (skipped.length > 0) {
+        setError(`Skipped: ${skipped.join(' · ')}`);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not import extracted rows.');
+    } finally {
+      setImportingSelected(false);
     }
-    if (failures.length > 0) {
-      setError(`Could not import: ${failures.join(' · ')}`);
-    }
-    setImportingSelected(false);
   };
 
   const openSummaryEditor = () => {
@@ -1143,12 +1188,14 @@ export function ResultDetailView({
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {(() => {
                       const extractedDupMap = getExtractedDuplicateMap(result);
+                      const extractedUpdateMap = getExtractedUpdateMap(result);
                       return result.extractionSummary.rows.map((row, idx) => {
                         const dupMsg = extractedDupMap.get(idx);
+                        const updateInfo = extractedUpdateMap.get(idx);
                         return (
                           <tr
                             key={`${row.courseCode ?? 'row'}-${idx}`}
-                            className={`align-top ${dupMsg ? 'bg-red-50/40 dark:bg-red-950/20' : ''}`}
+                            className={`align-top ${dupMsg ? 'bg-red-50/40 dark:bg-red-950/20' : updateInfo ? 'bg-sky-50/40 dark:bg-sky-950/20' : ''}`}
                           >
                             {canMutate && (
                               <td className="px-3 py-2.5">
@@ -1176,6 +1223,12 @@ export function ResultDetailView({
                                 <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-red-700 dark:text-red-400">
                                   <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
                                   <span>{dupMsg}</span>
+                                </p>
+                              )}
+                              {!dupMsg && updateInfo && (
+                                <p className="mt-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                                  Will overwrite CA &amp; exam marks on row #{updateInfo.rowNumber}
+                                  {updateInfo.isPending ? ' (currently pending)' : ''}.
                                 </p>
                               )}
                               {row.flags.length > 0 && (
@@ -1248,7 +1301,7 @@ export function ResultDetailView({
                     className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-xs font-semibold text-white hover:bg-[#173a5d] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    {importingSelected ? 'Importing...' : 'Import selected as Unverified'}
+                    {importingSelected ? 'Importing...' : 'Import / update selected as Unverified'}
                   </button>
                 </div>
               )}
@@ -1648,12 +1701,12 @@ export function ResultDetailView({
                       </p>
                       <p className="mt-0.5 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
                         CV: {g.creditValue}
-                        {g.caMark !== null ? ` · CA: ${g.caMark}` : ''}
-                        {g.examMark !== null ? ` · Exam: ${g.examMark}` : ''}
+                        {g.caMark !== null ? ` · CA: ${g.caMark}` : ' · CA: —'}
+                        {g.examMark !== null ? ` · Exam: ${g.examMark}` : ' · Exam: —'}
                         {g.mark !== null
                           ? ` · Final: ${g.mark}${maxScore !== null ? `/${maxScore}` : ''}`
                           : ''}
-                        {` · Grade: ${g.grade}`}
+                        {g.grade.trim() ? ` · Grade: ${g.grade}` : ' · Grade: Pending'}
                       </p>
                       {g.flags && g.flags.length > 0 && (
                         <div className="mt-1 space-y-0.5">
