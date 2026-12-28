@@ -121,7 +121,10 @@ export function createApp(options: CreateAppOptions): express.Express {
       signedUrlTtlSeconds: options.toolSignedUrlTtlSeconds,
     }),
   );
-  app.use('/api/admin', createAdminRouter(options.pool, requireAuth, { backupDir, aiEnv }));
+  app.use(
+    '/api/admin',
+    createAdminRouter(options.pool, requireAuth, { backupDir, storage: options.storage, aiEnv }),
+  );
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.', code: 'NOT_FOUND' });

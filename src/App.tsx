@@ -1,6 +1,7 @@
 import {
   BookOpenCheck,
   CalendarClock,
+  DatabaseBackup,
   FileText,
   HelpCircle,
   History,
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
 import { AiProvidersPanel } from './components/admin/AiProvidersPanel';
 import { AuditLogPanel } from './components/admin/AuditLogPanel';
+import { BackupPanel } from './components/admin/BackupPanel';
 import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
 import { LinksPanel } from './components/admin/LinksPanel';
 import { UsersPanel } from './components/admin/UsersPanel';
@@ -64,6 +66,7 @@ type AppTab =
   | 'users'
   | 'links'
   | 'audit'
+  | 'backups'
   | 'account';
 
 interface NavItem {
@@ -222,6 +225,7 @@ export default function App() {
           { id: 'users', label: 'Users', Icon: Users },
           { id: 'links', label: 'Links', Icon: Link2 },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
+          { id: 'backups', label: 'Backups', Icon: DatabaseBackup },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
       : user.role === 'parent'
@@ -262,7 +266,7 @@ export default function App() {
             activeGroup: ['results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
-          { id: 'audit', label: 'Audit', Icon: ScrollText },
+          { id: 'audit', label: 'Audit', Icon: ScrollText, activeGroup: ['audit', 'backups'] },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
       : user.role === 'parent'
@@ -680,6 +684,41 @@ export default function App() {
               </div>
             )}
 
+            {user.role === 'admin' && (activeTab === 'audit' || activeTab === 'backups') && (
+              <div
+                className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                role="tablist"
+                aria-label="Audit and backup sections"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'audit'}
+                  onClick={() => setActiveTab('audit')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'audit'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Audit Log
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'backups'}
+                  onClick={() => setActiveTab('backups')}
+                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                    activeTab === 'backups'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Backups
+                </button>
+              </div>
+            )}
+
             {activeTab === 'home' && (
               <RoleDashboard
                 data={dashboardData}
@@ -738,6 +777,10 @@ export default function App() {
             )}
 
             {activeTab === 'audit' && user.role === 'admin' && <AuditLogPanel />}
+
+            {activeTab === 'backups' && user.role === 'admin' && (
+              <BackupPanel onDataChanged={() => void loadDashboard()} />
+            )}
 
             {activeTab === 'account' && (
               <AccountPanel

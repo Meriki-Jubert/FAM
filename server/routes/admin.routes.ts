@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import type pg from 'pg';
 import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -26,7 +29,27 @@ import {
   type AiEnvConfig,
 } from '../modules/ai/aiService.js';
 import { AI_PROVIDER_PRESETS } from '../modules/ai/presets.js';
+import {
+  BACKUP_RETENTION_LIMIT,
+  BackupBusyError,
+  BackupReadOnlyError,
+  BackupValidationError,
+  MAX_BACKUP_UPLOAD_BYTES,
+  createBackupBuffer,
+  createBackupOnDisk,
+  deleteBackupArchive,
+  generateBackupFilename,
+  inspectBackupBuffer,
+  inspectBackupFile,
+  isBackupDirWritable,
+  listBackupArchives,
+  resolveSafeBackupPath,
+  restoreBackupBuffer,
+  restoreBackupFile,
+  withBackupLock,
+} from '../modules/backup/backupManager.service.js';
 import { getBackupStatus } from '../modules/backup/backupStatus.service.js';
+import type { StorageHandle } from '../modules/results/storage.js';
 import {
   assignGradingScaleToStudent,
   createGradingScale,
@@ -119,13 +142,102 @@ function isPgUniqueViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
 }
 
+const restoreRequestSchema = z.object({
+  confirmText: z.literal('RESTORE', {
+    message: 'Type RESTORE in capital letters to confirm.',
+  }),
+  createSafetyBackup: z.boolean().optional().default(true),
+  keepCurrentSession: z.boolean().optional().default(true),
+});
+
+function parseFormBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'on') return true;
+    if (lower === 'false' || lower === '0' || lower === 'off') return false;
+  }
+  return fallback;
+}
+
+function handleBackupError(res: Response, err: unknown): boolean {
+  if (
+    err instanceof BackupBusyError ||
+    err instanceof BackupReadOnlyError ||
+    err instanceof BackupValidationError
+  ) {
+    res.status(err.status).json({ error: err.message, code: err.code });
+    return true;
+  }
+  return false;
+}
+
+const backupUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      cb(null, os.tmpdir());
+    },
+    filename: (_req, _file, cb) => {
+      const rand = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+      cb(null, `fams-restore-upload-${rand}.tar.gz`);
+    },
+  }),
+  limits: {
+    fileSize: MAX_BACKUP_UPLOAD_BYTES,
+    files: 1,
+  },
+  fileFilter: (_req, file, cb) => {
+    const name = (file.originalname || '').toLowerCase();
+    if (!name.endsWith('.tar.gz') && !name.endsWith('.tgz')) {
+      cb(new BackupValidationError('Please upload a .tar.gz backup archive.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function runBackupUpload(req: Request, res: Response, next: NextFunction): void {
+  backupUpload.single('file')(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({
+          error: 'Backup file exceeds the 100 MB upload limit.',
+          code: 'FILE_TOO_LARGE',
+        });
+        return;
+      }
+      res.status(400).json({ error: err.message, code: 'UPLOAD_ERROR' });
+      return;
+    }
+    if (handleBackupError(res, err)) return;
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to upload backup file.',
+      code: 'UPLOAD_ERROR',
+    });
+  });
+}
+
+function cleanupTempFile(filePath: string | undefined): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // Ignore temp file cleanup error
+  }
+}
+
 export function createAdminRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
-  options: { backupDir?: string; aiEnv?: AiEnvConfig } = {},
+  options: { backupDir?: string; storage?: StorageHandle; aiEnv?: AiEnvConfig } = {},
 ): Router {
   const router = Router();
   const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
+  const storageDir = options.storage?.baseDir ?? process.env.STORAGE_DIR ?? path.join(process.cwd(), 'storage');
   const aiEnv: AiEnvConfig = options.aiEnv ?? {};
 
   router.use((req, res, next) => void requireAuth(req, res, next));
@@ -134,6 +246,260 @@ export function createAdminRouter(
   router.get('/backup-status', asyncHandler(async (_req, res) => {
     const backupStatus = getBackupStatus(backupDir);
     res.status(200).json({ backupStatus });
+  }));
+
+  router.get('/backups', asyncHandler(async (_req, res) => {
+    const backupStatus = getBackupStatus(backupDir);
+    const archives = listBackupArchives(backupDir);
+    const isWritable = isBackupDirWritable(backupDir);
+    res.status(200).json({
+      backupStatus,
+      isWritable,
+      retentionLimit: BACKUP_RETENTION_LIMIT,
+      maxUploadBytes: MAX_BACKUP_UPLOAD_BYTES,
+      archives,
+    });
+  }));
+
+  router.post('/backups', asyncHandler(async (req, res) => {
+    try {
+      const result = await createBackupOnDisk(pool, storageDir, backupDir);
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.backup_created',
+        outcome: 'success',
+        details: {
+          filename: result.archive.filename,
+          sizeBytes: result.archive.sizeBytes,
+          tableCount: result.tableCount,
+          totalRowCount: result.totalRowCount,
+          storageFileCount: result.storageFileCount,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(201).json({
+        archive: result.archive,
+        backupStatus: result.backupStatus,
+        tableCount: result.tableCount,
+        totalRowCount: result.totalRowCount,
+        storageFileCount: result.storageFileCount,
+      });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    }
+  }));
+
+  router.post('/backups/export', asyncHandler(async (req, res) => {
+    try {
+      const created = await withBackupLock(() => createBackupBuffer(pool, storageDir));
+      const filename = generateBackupFilename('manual', new Date(created.createdAt));
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.backup_exported',
+        outcome: 'success',
+        details: {
+          filename,
+          sizeBytes: created.buffer.length,
+          tableCount: created.tableCount,
+          totalRowCount: created.totalRowCount,
+          storageFileCount: created.storageFileCount,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.setHeader('Content-Type', 'application/gzip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Length', String(created.buffer.length));
+      res.status(200).send(created.buffer);
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    }
+  }));
+
+  router.get('/backups/:filename/download', asyncHandler(async (req, res) => {
+    const filename = req.params.filename;
+    const safePath = resolveSafeBackupPath(backupDir, filename);
+    if (!safePath || !fs.existsSync(safePath)) {
+      res.status(404).json({ error: 'Backup archive not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    const stat = fs.statSync(safePath);
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Length', String(stat.size));
+    const stream = fs.createReadStream(safePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Unable to read backup archive.', code: 'INTERNAL_ERROR' });
+      }
+    });
+    stream.pipe(res);
+  }));
+
+  router.delete('/backups/:filename', asyncHandler(async (req, res) => {
+    const filename = req.params.filename;
+    try {
+      const result = deleteBackupArchive(backupDir, filename);
+      if (!result.deleted) {
+        res.status(404).json({ error: 'Backup archive not found.', code: 'NOT_FOUND' });
+        return;
+      }
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.backup_deleted',
+        outcome: 'success',
+        details: { filename },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(200).json({ ok: true, backupStatus: result.backupStatus });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    }
+  }));
+
+  router.post('/backups/:filename/inspect', asyncHandler(async (req, res) => {
+    const filename = req.params.filename;
+    try {
+      const inspection = inspectBackupFile(backupDir, filename);
+      res.status(200).json({ filename, inspection });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    }
+  }));
+
+  router.post('/backups/inspect-upload', runBackupUpload, asyncHandler(async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Please select a .tar.gz backup archive.', code: 'MISSING_FILE' });
+      return;
+    }
+    try {
+      const buffer = fs.readFileSync(file.path);
+      const inspection = inspectBackupBuffer(buffer);
+      res.status(200).json({ filename: path.basename(file.originalname), inspection });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    } finally {
+      cleanupTempFile(file.path);
+    }
+  }));
+
+  router.post('/backups/:filename/restore', asyncHandler(async (req, res) => {
+    const filename = req.params.filename;
+    const parsed = restoreRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Type RESTORE to confirm.',
+        code: 'CONFIRMATION_REQUIRED',
+      });
+      return;
+    }
+
+    try {
+      const result = await restoreBackupFile({
+        pool,
+        storageDir,
+        backupDir,
+        filename,
+        createSafetyBackup: parsed.data.createSafetyBackup,
+        keepCurrentSession: parsed.data.keepCurrentSession,
+        currentSessionId: req.auth!.session.id,
+      });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.backup_restored',
+        outcome: 'success',
+        details: {
+          source: 'stored',
+          filename,
+          format: result.format,
+          tablesRestored: result.tablesRestored,
+          rowsRestored: result.rowsRestored,
+          storageFilesRestored: result.storageFilesRestored,
+          safetyBackupFilename: result.safetyBackupFilename,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      res.status(200).json({
+        result,
+        backupStatus: getBackupStatus(backupDir),
+      });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    }
+  }));
+
+  router.post('/backups/restore-upload', runBackupUpload, asyncHandler(async (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Please select a .tar.gz backup archive.', code: 'MISSING_FILE' });
+      return;
+    }
+    try {
+      const confirmText = typeof req.body?.confirmText === 'string' ? req.body.confirmText : '';
+      if (confirmText !== 'RESTORE') {
+        res.status(400).json({
+          error: 'Type RESTORE in capital letters to confirm.',
+          code: 'CONFIRMATION_REQUIRED',
+        });
+        return;
+      }
+      const createSafetyBackup = parseFormBool(req.body?.createSafetyBackup, true);
+      const keepCurrentSession = parseFormBool(req.body?.keepCurrentSession, true);
+      const buffer = fs.readFileSync(file.path);
+
+      const result = await restoreBackupBuffer({
+        pool,
+        storageDir,
+        backupDir,
+        gzipBuffer: buffer,
+        createSafetyBackup,
+        keepCurrentSession,
+        currentSessionId: req.auth!.session.id,
+      });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.backup_restored',
+        outcome: 'success',
+        details: {
+          source: 'upload',
+          filename: path.basename(file.originalname).slice(0, 120),
+          format: result.format,
+          tablesRestored: result.tablesRestored,
+          rowsRestored: result.rowsRestored,
+          storageFilesRestored: result.storageFilesRestored,
+          safetyBackupFilename: result.safetyBackupFilename,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      res.status(200).json({
+        result,
+        backupStatus: getBackupStatus(backupDir),
+      });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
+    } finally {
+      cleanupTempFile(file.path);
+    }
   }));
 
   router.get('/users', asyncHandler(async (req, res) => {

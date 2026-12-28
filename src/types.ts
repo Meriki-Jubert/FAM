@@ -640,6 +640,52 @@ export interface BackupStatusDTO {
   lastError: string | null;
 }
 
+export type BackupFormat = 'fams_json' | 'pg_dump_sql';
+
+export interface BackupArchiveDTO {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  isLatest: boolean;
+  source: 'manual' | 'safety' | 'scheduled';
+}
+
+export interface BackupListResponseDTO {
+  backupStatus: BackupStatusDTO;
+  isWritable: boolean;
+  retentionLimit: number;
+  maxUploadBytes: number;
+  archives: BackupArchiveDTO[];
+}
+
+export interface BackupTableStatDTO {
+  table: string;
+  rowCount: number;
+}
+
+export interface BackupInspectResultDTO {
+  format: BackupFormat;
+  createdAt: string | null;
+  tableCount: number;
+  totalRowCount: number;
+  tables: BackupTableStatDTO[];
+  storageFileCount: number;
+  storageTotalBytes: number;
+  sequenceCount: number;
+  warnings: string[];
+}
+
+export interface BackupRestoreResultDTO {
+  format: BackupFormat;
+  tablesRestored: number;
+  rowsRestored: number;
+  sequencesUpdated: number;
+  storageFilesRestored: number;
+  safetyBackupFilename: string | null;
+  preservedCurrentSession: boolean;
+  warnings: string[];
+}
+
 export interface ParentChildDashboardCard {
   studentId: string;
   username: string;
