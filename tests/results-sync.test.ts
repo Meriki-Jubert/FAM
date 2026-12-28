@@ -9,6 +9,8 @@ import {
 import {
   courseCodeMatchKey,
   planExtractedGradeUpserts,
+  planResultCaToEnrolledUpdates,
+  resolveCaMaxMarkForSync,
 } from '../server/modules/results/duplicateCourses.js';
 import { computeGradeFlags } from '../server/modules/results/flags.js';
 
@@ -224,5 +226,37 @@ describe('Academics -> Results Sync & PDF Merge/Overwrite', () => {
     if (!dup.ok) {
       assert.match(dup.error, /rows 1 and 2/i);
     }
+  });
+
+  it('plans inverse CA sync from Results back to Academics with safe max-mark bumping and backfill vs overwrite rules', () => {
+    assert.equal(resolveCaMaxMarkForSync(30, 22), 30);
+    assert.equal(resolveCaMaxMarkForSync(30, 35), 40);
+    assert.equal(resolveCaMaxMarkForSync(40, 52), 100);
+
+    const enrolled = [
+      { id: 'ec-1', courseCode: 'CEE108', caMark: null, caMaxMark: 30 },
+      { id: 'ec-2', courseCode: 'CEF254', caMark: 18, caMaxMark: 30 },
+      { id: 'ec-3', courseCode: 'EEF262', caMark: 20, caMaxMark: 30 },
+    ];
+
+    const resultRows = [
+      { courseCode: 'CEE 108', caMark: 24 }, // fills empty
+      { courseCode: 'CEF-254', caMark: 34 }, // differs & exceeds 30 -> bumps max to 40
+      { courseCode: 'EEF262', caMark: 20 },  // unchanged -> skip
+      { courseCode: 'MEC100', caMark: null }, // null -> skip
+    ];
+
+    // Backfill mode (forceOverwrite=false): fills only null enrolled CA marks
+    const backfill = planResultCaToEnrolledUpdates(enrolled, resultRows, { forceOverwrite: false });
+    assert.deepEqual(backfill, [
+      { enrolledCourseId: 'ec-1', previousCaMark: null, newCaMark: 24, newCaMaxMark: 30 },
+    ]);
+
+    // Overwrite mode (forceOverwrite=true on PDF import / grade edit): fills empty and updates changed marks
+    const overwrite = planResultCaToEnrolledUpdates(enrolled, resultRows, { forceOverwrite: true });
+    assert.deepEqual(overwrite, [
+      { enrolledCourseId: 'ec-1', previousCaMark: null, newCaMark: 24, newCaMaxMark: 30 },
+      { enrolledCourseId: 'ec-2', previousCaMark: 18, newCaMark: 34, newCaMaxMark: 40 },
+    ]);
   });
 });

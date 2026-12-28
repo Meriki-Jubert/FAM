@@ -30,6 +30,7 @@ import {
 import type { SemesterName } from '../modules/academics/academicsEngine.js';
 import type { AiEnvConfig } from '../modules/ai/aiService.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
+import { syncAllResultCaMarksForStudent } from '../modules/results/results.service.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
@@ -319,6 +320,7 @@ export function createAcademicsRouter(
     const semester: SemesterName | undefined =
       semesterRaw === 'First Semester' || semesterRaw === 'Second Semester' ? semesterRaw : undefined;
 
+    await syncAllResultCaMarksForStudent(pool, studentId);
     const courses = await listEnrolledCourses(pool, studentId, { academicYear, semester });
     res.status(200).json({ courses });
   }));

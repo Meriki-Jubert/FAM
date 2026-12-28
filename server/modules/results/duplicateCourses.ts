@@ -209,3 +209,72 @@ export function planExtractedGradeUpserts(
 
   return { ok: true, ops };
 }
+
+/**
+ * Ensures enrolled_courses.ca_max_mark is always at least as large as a synced CA mark
+ * (e.g., bumps default 30 up to 40 when a school scores CA out of 40).
+ */
+export function resolveCaMaxMarkForSync(existingMax: number, incomingCaMark: number): number {
+  const baseMax = Number.isFinite(existingMax) && existingMax > 0 ? existingMax : 30;
+  if (incomingCaMark <= baseMax) return baseMax;
+  if (incomingCaMark <= 40) return 40;
+  return 100;
+}
+
+export interface EnrolledCourseCaCandidate {
+  id: string;
+  courseCode: string;
+  caMark: number | null;
+  caMaxMark: number;
+}
+
+export interface ResultCaSyncInput {
+  courseCode: string;
+  caMark: number | null;
+}
+
+export interface PlannedCaSyncUpdate {
+  enrolledCourseId: string;
+  previousCaMark: number | null;
+  newCaMark: number;
+  newCaMaxMark: number;
+}
+
+/**
+ * Plans inverse CA updates from Result grades back into Academics enrolled_courses.
+ * Matches courses by punctuation/space/case-insensitive courseCodeMatchKey.
+ * - forceOverwrite=false: fills only empty enrolled_courses.ca_mark slots (safe for backfill on read).
+ * - forceOverwrite=true: overwrites differing CA marks (used on explicit Result PDF import / grade edits).
+ */
+export function planResultCaToEnrolledUpdates(
+  enrolledCourses: ReadonlyArray<EnrolledCourseCaCandidate>,
+  resultRows: ReadonlyArray<ResultCaSyncInput>,
+  options: { forceOverwrite: boolean },
+): PlannedCaSyncUpdate[] {
+  const resultCaByKey = new Map<string, number>();
+  for (const r of resultRows) {
+    if (r.caMark === null || r.caMark === undefined || !Number.isFinite(r.caMark) || r.caMark < 0) {
+      continue;
+    }
+    const key = courseCodeMatchKey(r.courseCode);
+    if (key) {
+      resultCaByKey.set(key, r.caMark);
+    }
+  }
+
+  const updates: PlannedCaSyncUpdate[] = [];
+  for (const ec of enrolledCourses) {
+    const key = courseCodeMatchKey(ec.courseCode);
+    const incomingCa = resultCaByKey.get(key);
+    if (incomingCa === undefined) continue;
+    if (!options.forceOverwrite && ec.caMark !== null) continue;
+    if (ec.caMark !== null && Math.abs(ec.caMark - incomingCa) <= 0.001) continue;
+    updates.push({
+      enrolledCourseId: ec.id,
+      previousCaMark: ec.caMark,
+      newCaMark: incomingCa,
+      newCaMaxMark: resolveCaMaxMarkForSync(ec.caMaxMark, incomingCa),
+    });
+  }
+  return updates;
+}

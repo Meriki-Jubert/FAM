@@ -7,7 +7,9 @@ import {
   findDuplicateCourseRows,
   formatDuplicateVerifyError,
   planExtractedGradeUpserts,
+  planResultCaToEnrolledUpdates,
   type IncomingGradeForMerge,
+  type ResultCaSyncInput,
 } from './duplicateCourses.js';
 import {
   computeGpaMismatchFlag,
@@ -973,15 +975,23 @@ export async function addGradeEntry(
 > {
   const id = crypto.randomUUID();
   const normalizedCode = input.courseCode.trim().toUpperCase();
+  let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
+  let mappedGrade: ResultGradeRecord | null = null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const rRes = await client.query<{ status: ResultStatus }>(
-      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    const rRes = await client.query<{
+      student_id: string;
+      academic_year: string;
+      semester: string;
+      status: ResultStatus;
+    }>(
+      'SELECT student_id, academic_year, semester, status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [resultId],
     );
     if (!rRes.rows[0]) throw new Error('RESULT_NOT_FOUND');
-    const wasVerified = rRes.rows[0].status === 'verified';
+    resultMeta = rRes.rows[0];
+    const wasVerified = resultMeta.status === 'verified';
 
     const existingCodesRes = await client.query<{ id: string; course_code: string }>(
       `SELECT id, course_code
@@ -1049,17 +1059,31 @@ export async function addGradeEntry(
     );
 
     await client.query('COMMIT');
-    return {
-      ok: true,
-      wasVerified,
-      grade: mapGradeRow(gRes.rows[0]),
-    };
+    mappedGrade = mapGradeRow(gRes.rows[0]);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
   }
+
+  if (resultMeta && mappedGrade && mappedGrade.caMark !== null) {
+    await syncResultCaMarksToAcademics(
+      pool,
+      resultMeta.student_id,
+      resultMeta.academic_year,
+      resultMeta.semester,
+      [{ courseCode: mappedGrade.courseCode, caMark: mappedGrade.caMark }],
+      resultMeta.student_id,
+      { forceOverwrite: true, note: 'Synced from Results entry' },
+    );
+  }
+
+  return {
+    ok: true,
+    wasVerified: resultMeta?.status === 'verified',
+    grade: mappedGrade!,
+  };
 }
 
 export async function updateGradeEntry(
@@ -1085,18 +1109,27 @@ export async function updateGradeEntry(
   | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
 > {
   const normalizedCode = input.courseCode.trim().toUpperCase();
+  let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
+  let oldMapped: ResultGradeRecord | null = null;
+  let newMapped: ResultGradeRecord | null = null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const rRes = await client.query<{ status: ResultStatus }>(
-      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    const rRes = await client.query<{
+      student_id: string;
+      academic_year: string;
+      semester: string;
+      status: ResultStatus;
+    }>(
+      'SELECT student_id, academic_year, semester, status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [resultId],
     );
     if (!rRes.rows[0]) {
       await client.query('ROLLBACK');
       return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
-    const wasVerified = rRes.rows[0].status === 'verified';
+    resultMeta = rRes.rows[0];
+    const wasVerified = resultMeta.status === 'verified';
 
     const oldRes = await client.query<{
       id: string;
@@ -1181,18 +1214,33 @@ export async function updateGradeEntry(
     );
 
     await client.query('COMMIT');
-    return {
-      ok: true,
-      oldValues: mapGradeRow(oldRow),
-      newValues: mapGradeRow(newRow),
-      wasVerified,
-    };
+    oldMapped = mapGradeRow(oldRow);
+    newMapped = mapGradeRow(newRow);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
   }
+
+  if (resultMeta && newMapped && newMapped.caMark !== null) {
+    await syncResultCaMarksToAcademics(
+      pool,
+      resultMeta.student_id,
+      resultMeta.academic_year,
+      resultMeta.semester,
+      [{ courseCode: newMapped.courseCode, caMark: newMapped.caMark }],
+      resultMeta.student_id,
+      { forceOverwrite: true, note: 'Synced from Results edit' },
+    );
+  }
+
+  return {
+    ok: true,
+    oldValues: oldMapped!,
+    newValues: newMapped!,
+    wasVerified: resultMeta?.status === 'verified',
+  };
 }
 
 export async function deleteGradeEntry(
@@ -1632,18 +1680,28 @@ export async function upsertExtractedGradesBatch(
   | { ok: true; updatedCount: number; insertedCount: number; wasVerified: boolean }
   | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
 > {
+  let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
+  const caRowsToSync: ResultCaSyncInput[] = [];
+  let updatedCount = 0;
+  let insertedCount = 0;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const rRes = await client.query<{ status: ResultStatus }>(
-      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    const rRes = await client.query<{
+      student_id: string;
+      academic_year: string;
+      semester: string;
+      status: ResultStatus;
+    }>(
+      'SELECT student_id, academic_year, semester, status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [resultId],
     );
     if (!rRes.rows[0]) {
       await client.query('ROLLBACK');
       return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
-    const wasVerified = rRes.rows[0].status === 'verified';
+    resultMeta = rRes.rows[0];
+    const wasVerified = resultMeta.status === 'verified';
 
     const existingRes = await client.query<{
       id: string;
@@ -1683,10 +1741,11 @@ export async function upsertExtractedGradesBatch(
 
     let nextOrder =
       existingRes.rows.reduce((max, r) => Math.max(max, r.sort_order + 1), 0);
-    let updatedCount = 0;
-    let insertedCount = 0;
 
     for (const op of plan.ops) {
+      if (op.values.caMark !== null) {
+        caRowsToSync.push({ courseCode: op.values.courseCode, caMark: op.values.caMark });
+      }
       if (op.kind === 'update') {
         await client.query(
           `UPDATE result_grades
@@ -1741,11 +1800,174 @@ export async function upsertExtractedGradesBatch(
     );
 
     await client.query('COMMIT');
-    return { ok: true, updatedCount, insertedCount, wasVerified };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
+  }
+
+  if (resultMeta && caRowsToSync.length > 0) {
+    await syncResultCaMarksToAcademics(
+      pool,
+      resultMeta.student_id,
+      resultMeta.academic_year,
+      resultMeta.semester,
+      caRowsToSync,
+      resultMeta.student_id,
+      { forceOverwrite: true, note: 'Synced from Result PDF import' },
+    );
+  }
+
+  return {
+    ok: true,
+    updatedCount,
+    insertedCount,
+    wasVerified: resultMeta?.status === 'verified',
+  };
+}
+
+/**
+ * Inverse sync: saves CA marks from Result PDF imports / grade entries back into
+ * matching enrolled_courses rows in Academics for the same (studentId, academicYear, semester).
+ */
+export async function syncResultCaMarksToAcademics(
+  pool: pg.Pool,
+  studentId: string,
+  academicYear: string,
+  semester: string,
+  resultRows: ReadonlyArray<ResultCaSyncInput>,
+  recordedBy: string,
+  options: { forceOverwrite: boolean; note?: string },
+): Promise<{ updatedCount: number }> {
+  const usableRows = resultRows.filter(
+    (r) => r.caMark !== null && r.caMark !== undefined && Number.isFinite(r.caMark) && r.caMark >= 0,
+  );
+  if (usableRows.length === 0) return { updatedCount: 0 };
+
+  const normYear = normalizeAcademicYearKey(academicYear) ?? academicYear.trim();
+  const normSem = canonicalSemesterName(semester) ?? semester.trim();
+
+  const enrolledRes = await pool.query<{
+    id: string;
+    academic_year: string;
+    semester: string;
+    course_code: string;
+    ca_mark: string | null;
+    ca_max_mark: string;
+  }>(
+    `SELECT id, academic_year, semester, course_code, ca_mark, ca_max_mark
+     FROM enrolled_courses
+     WHERE student_id = $1 AND is_upcoming_preview = FALSE`,
+    [studentId],
+  );
+
+  const termCourses = enrolledRes.rows
+    .filter(
+      (c) =>
+        (normalizeAcademicYearKey(c.academic_year) ?? c.academic_year.trim()) === normYear &&
+        (canonicalSemesterName(c.semester) ?? c.semester.trim()) === normSem,
+    )
+    .map((c) => ({
+      id: c.id,
+      courseCode: c.course_code,
+      caMark: c.ca_mark !== null ? Number(c.ca_mark) : null,
+      caMaxMark: Number(c.ca_max_mark) || 30,
+    }));
+
+  if (termCourses.length === 0) return { updatedCount: 0 };
+
+  const updates = planResultCaToEnrolledUpdates(termCourses, usableRows, {
+    forceOverwrite: options.forceOverwrite,
+  });
+  if (updates.length === 0) return { updatedCount: 0 };
+
+  const historyNote = options.note ?? 'Synced from Results';
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    for (const u of updates) {
+      await client.query(
+        `UPDATE enrolled_courses
+         SET ca_mark = $2,
+             ca_max_mark = $3,
+             ca_updated_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1 AND student_id = $4`,
+        [u.enrolledCourseId, u.newCaMark, u.newCaMaxMark, studentId],
+      );
+      await client.query(
+        `INSERT INTO enrolled_course_ca_history (
+           id, enrolled_course_id, student_id, previous_ca_mark, new_ca_mark,
+           ca_max_mark, note, recorded_by, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+        [
+          crypto.randomUUID(),
+          u.enrolledCourseId,
+          studentId,
+          u.previousCaMark,
+          u.newCaMark,
+          u.newCaMaxMark,
+          historyNote,
+          recordedBy,
+        ],
+      );
+    }
+    await client.query('COMMIT');
+    return { updatedCount: updates.length };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Backfills empty enrolled_courses.ca_mark values from existing non-deleted results
+ * for a student so previously uploaded Result PDFs appear in Academics immediately
+ * without overwriting manual CA edits.
+ */
+export async function syncAllResultCaMarksForStudent(
+  pool: pg.Pool,
+  studentId: string,
+): Promise<void> {
+  const res = await pool.query<{
+    academic_year: string;
+    semester: string;
+    course_code: string;
+    ca_mark: string;
+  }>(
+    `SELECT r.academic_year, r.semester, g.course_code, g.ca_mark
+     FROM academic_results r
+     INNER JOIN result_grades g ON g.result_id = r.id
+     WHERE r.student_id = $1
+       AND r.deleted_at IS NULL
+       AND g.ca_mark IS NOT NULL
+     ORDER BY r.updated_at ASC, g.updated_at ASC`,
+    [studentId],
+  );
+  if (res.rows.length === 0) return;
+
+  const grouped = new Map<string, { academicYear: string; semester: string; rows: ResultCaSyncInput[] }>();
+  for (const row of res.rows) {
+    const normYear = normalizeAcademicYearKey(row.academic_year) ?? row.academic_year.trim();
+    const normSem = canonicalSemesterName(row.semester) ?? row.semester.trim();
+    const key = `${normYear}::${normSem}`;
+    const bucket = grouped.get(key) ?? { academicYear: normYear, semester: normSem, rows: [] };
+    bucket.rows.push({ courseCode: row.course_code, caMark: Number(row.ca_mark) });
+    grouped.set(key, bucket);
+  }
+
+  for (const bucket of grouped.values()) {
+    await syncResultCaMarksToAcademics(
+      pool,
+      studentId,
+      bucket.academicYear,
+      bucket.semester,
+      bucket.rows,
+      studentId,
+      { forceOverwrite: false, note: 'Synced from existing Result PDF' },
+    );
   }
 }
