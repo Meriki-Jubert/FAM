@@ -73,6 +73,38 @@ function defaultAcademicYear(): string {
   return m >= 9 ? `${y}/${y + 1}` : `${y - 1}/${y}`;
 }
 
+function academicYearPresets(): string[] {
+  const y = new Date().getUTCFullYear();
+  return [
+    `${y - 2}/${y - 1}`,
+    `${y - 1}/${y}`,
+    `${y}/${y + 1}`,
+    `${y + 1}/${y + 2}`,
+  ];
+}
+
+function normalizeYearKeyUi(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const full = /((?:19|20)\d{2})\s*[-/]\s*((?:19|20)\d{2})/.exec(trimmed);
+  if (full) return `${full[1]}/${full[2]}`;
+  const short = /((?:19|20)\d{2})\s*[-/]\s*(\d{2})(?!\d)/.exec(trimmed);
+  if (short) {
+    const start = Number(short[1]);
+    let end = Math.floor(start / 100) * 100 + Number(short[2]);
+    if (end < start) end += 100;
+    return `${start}/${end}`;
+  }
+  const single = /((?:19|20)\d{2})/.exec(trimmed);
+  if (single) {
+    const start = Number(single[1]);
+    return `${start}/${start + 1}`;
+  }
+  return trimmed;
+}
+
+const LEVEL_PRESETS = ['100', '200', '300', '400', '500', 'Masters'] as const;
+
 export function AcademicsPanel({
   currentUser,
   onOpenPlanner,
@@ -111,6 +143,7 @@ export function AcademicsPanel({
   const [holidayModeOverride, setHolidayModeOverride] = useState<HolidayModeOverride>('auto');
   const [holidayKindOverride, setHolidayKindOverride] = useState<HolidayKind | ''>('');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [savingQuickTerm, setSavingQuickTerm] = useState(false);
 
   // Add course form
   const [showAddCourse, setShowAddCourse] = useState(false);
@@ -161,6 +194,29 @@ export function AcademicsPanel({
     setTermEndDate(p.termEndDate ?? '');
     setHolidayModeOverride(p.holidayModeOverride);
     setHolidayKindOverride(p.holidayKindOverride ?? '');
+  };
+
+  const applyTermSelectionDates = (nextYear: string, nextSemester: SemesterName) => {
+    const normYear = normalizeYearKeyUi(nextYear);
+    const known = profile?.knownTermDates?.find(
+      (d) => normalizeYearKeyUi(d.academicYear) === normYear && d.semester === nextSemester,
+    );
+    if (known) {
+      setTermStartDate(known.startDate);
+      setTermEndDate(known.endDate);
+      return;
+    }
+    if (
+      profile &&
+      normalizeYearKeyUi(profile.academicYear) === normYear &&
+      profile.semester === nextSemester
+    ) {
+      setTermStartDate(profile.termStartDate ?? '');
+      setTermEndDate(profile.termEndDate ?? '');
+      return;
+    }
+    setTermStartDate('');
+    setTermEndDate('');
   };
 
   useEffect(() => {
@@ -292,6 +348,45 @@ export function AcademicsPanel({
       });
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSaveQuickTerm = async () => {
+    if (!selectedStudentId) return;
+    setSavingQuickTerm(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ profile: StudentAcademicProfileDTO }>(
+        `/api/academics/students/${selectedStudentId}/profile`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            programLevel: programLevel.trim() || null,
+            academicYear: academicYear.trim() || null,
+            semester,
+            termStartDate: termStartDate || null,
+            termEndDate: termEndDate || null,
+          }),
+        },
+      );
+      setProfile(res.profile);
+      syncProfileForm(res.profile);
+      setOutlook(null);
+      setNotice({
+        tone: 'success',
+        text:
+          termStartDate && termEndDate
+            ? `Active term updated to ${res.profile.academicYear ?? academicYear} · ${res.profile.semester ?? semester} (dates synced to Semester Wrapped).`
+            : `Active term updated to ${res.profile.academicYear ?? academicYear} · ${res.profile.semester ?? semester}.`,
+      });
+      void loadAcademicsData(selectedStudentId);
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not update active term.',
+      });
+    } finally {
+      setSavingQuickTerm(false);
     }
   };
 
@@ -634,6 +729,139 @@ export function AcademicsPanel({
               </div>
             </div>
 
+            {canEdit && (
+              <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                  <div className="lg:col-span-2">
+                    <label
+                      htmlFor="quick-level"
+                      className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Level / Year
+                    </label>
+                    <select
+                      id="quick-level"
+                      value={programLevel}
+                      onChange={(e) => setProgramLevel(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">Not set</option>
+                      {LEVEL_PRESETS.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl === 'Masters' ? 'Masters' : `Level ${lvl}`}
+                        </option>
+                      ))}
+                      {programLevel &&
+                        !LEVEL_PRESETS.includes(programLevel as (typeof LEVEL_PRESETS)[number]) && (
+                          <option value={programLevel}>{programLevel}</option>
+                        )}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label
+                      htmlFor="quick-year"
+                      className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Academic Year
+                    </label>
+                    <input
+                      id="quick-year"
+                      type="text"
+                      list="academics-year-presets"
+                      value={academicYear}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAcademicYear(val);
+                        if (normalizeYearKeyUi(val)) {
+                          applyTermSelectionDates(val, semester);
+                        }
+                      }}
+                      placeholder="2025/2026"
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2.5 font-mono text-xs text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <datalist id="academics-year-presets">
+                      {academicYearPresets().map((y) => (
+                        <option key={y} value={y} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="lg:col-span-3">
+                    <span className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Active Semester
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Quick semester switch"
+                      className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      {(['First Semester', 'Second Semester'] as const).map((semOption) => (
+                        <button
+                          key={semOption}
+                          type="button"
+                          onClick={() => {
+                            setSemester(semOption);
+                            applyTermSelectionDates(academicYear, semOption);
+                          }}
+                          className={`min-h-[36px] rounded-lg px-2 text-[11px] font-semibold transition-colors ${
+                            semester === semOption
+                              ? 'bg-[#0F2942] text-white shadow-xs dark:bg-blue-500 dark:text-slate-950'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {semOption === 'First Semester' ? '1st Semester' : '2nd Semester'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label
+                      htmlFor="quick-start"
+                      className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Term Start
+                    </label>
+                    <input
+                      id="quick-start"
+                      type="date"
+                      value={termStartDate}
+                      onChange={(e) => setTermStartDate(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label
+                      htmlFor="quick-end"
+                      className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Term End
+                    </label>
+                    <input
+                      id="quick-end"
+                      type="date"
+                      value={termEndDate}
+                      onChange={(e) => setTermEndDate(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-white px-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-1">
+                    <button
+                      type="button"
+                      disabled={savingQuickTerm}
+                      onClick={() => void handleSaveQuickTerm()}
+                      className="min-h-[40px] w-full rounded-xl bg-[#0F2942] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+                    >
+                      {savingQuickTerm ? '...' : 'Apply'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {showProfileEditor && canEdit && (
               <form
                 onSubmit={(e) => void handleSaveProfile(e)}
@@ -706,7 +934,13 @@ export function AcademicsPanel({
                   <input
                     type="text"
                     value={academicYear}
-                    onChange={(e) => setAcademicYear(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAcademicYear(val);
+                      if (normalizeYearKeyUi(val)) {
+                        applyTermSelectionDates(val, semester);
+                      }
+                    }}
                     placeholder="2026/2027"
                     className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-mono tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
@@ -717,7 +951,11 @@ export function AcademicsPanel({
                   </label>
                   <select
                     value={semester}
-                    onChange={(e) => setSemester(e.target.value as SemesterName)}
+                    onChange={(e) => {
+                      const nextSem = e.target.value as SemesterName;
+                      setSemester(nextSem);
+                      applyTermSelectionDates(academicYear, nextSem);
+                    }}
                     className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   >
                     <option value="First Semester">First Semester</option>

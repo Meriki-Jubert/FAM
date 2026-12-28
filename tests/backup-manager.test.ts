@@ -10,6 +10,7 @@ import {
   isValidBackupFilename,
   listBackupArchives,
   resolveSafeBackupPath,
+  selectTablesToTruncateForReset,
 } from '../server/modules/backup/backupManager.service.js';
 import { parsePgDumpSql, unescapePgCopyField } from '../server/modules/backup/pgDumpParser.js';
 import {
@@ -311,5 +312,24 @@ describe('backupManager helpers', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('excludes schema_migrations when selecting tables to truncate on system reset', () => {
+    const selected = selectTablesToTruncateForReset([
+      'users',
+      'sessions',
+      'schema_migrations',
+      'academic_results',
+      'ai_providers',
+      'student_academic_profiles',
+    ]);
+    assert.deepEqual(selected, [
+      'academic_results',
+      'ai_providers',
+      'sessions',
+      'student_academic_profiles',
+      'users',
+    ]);
+    assert.equal(selected.includes('schema_migrations'), false);
   });
 });

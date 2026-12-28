@@ -766,7 +766,12 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'wrapped' && <WrappedPanel currentUser={user} />}
+            {activeTab === 'wrapped' && (
+              <WrappedPanel
+                currentUser={user}
+                onOpenAcademics={() => setActiveTab('academics')}
+              />
+            )}
 
             {activeTab === 'tools' && <ToolsPanel currentUser={user} />}
 

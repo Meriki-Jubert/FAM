@@ -256,7 +256,7 @@ export function RoleDashboard({
                   className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-900 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
                 >
                   <DatabaseBackup className="h-3.5 w-3.5" aria-hidden="true" />
-                  Manage Backups
+                  Manage Backups &amp; Reset
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>

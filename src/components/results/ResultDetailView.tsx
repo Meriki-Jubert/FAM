@@ -78,6 +78,12 @@ export function ResultDetailView({
   const [sumPrintedGpa, setSumPrintedGpa] = useState('');
   const [savingSummary, setSavingSummary] = useState(false);
 
+  // Quick header term editor
+  const [editingTerm, setEditingTerm] = useState(false);
+  const [termYearInput, setTermYearInput] = useState('');
+  const [termSemInput, setTermSemInput] = useState('First Semester');
+  const [savingTerm, setSavingTerm] = useState(false);
+
   // Replace PDF modal
   const [showReplaceModal, setShowReplaceModal] = useState(false);
   const [replaceFile, setReplaceFile] = useState<File | null>(null);
@@ -605,6 +611,39 @@ export function ResultDetailView({
     }
   };
 
+  const handleSaveHeaderTerm = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!result) return;
+    setSavingTerm(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const wasVerified = result.status === 'verified';
+      const res = await apiRequest<{ result: AcademicResultDetail }>(
+        `/api/results/${result.id}/summary`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            academicYear: termYearInput.trim(),
+            semester: termSemInput,
+          }),
+        },
+      );
+      setResult(res.result);
+      setEditingTerm(false);
+      setFeedback(
+        wasVerified
+          ? 'Result term updated. Because metadata changed, verify grades again when ready.'
+          : 'Result academic year and semester updated.',
+      );
+      onChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not update result term.');
+    } finally {
+      setSavingTerm(false);
+    }
+  };
+
   const handleDeleteResult = async () => {
     if (!result) return;
     setDeleting(true);
@@ -708,13 +747,79 @@ export function ResultDetailView({
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {result.institution}
             </h1>
-            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-slate-600 dark:text-slate-400">
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 dark:text-slate-400">
               <span>{result.academicYear}</span>
               <span aria-hidden="true">·</span>
               <span>{result.semester}</span>
               <span aria-hidden="true">·</span>
               <span>{result.studentDisplayName} (@{result.studentUsername})</span>
+              {canMutate && !editingTerm && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTermYearInput(result.academicYear);
+                    setTermSemInput(result.semester);
+                    setEditingTerm(true);
+                  }}
+                  className="ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                  Change term
+                </button>
+              )}
             </p>
+            {canMutate && editingTerm && (
+              <form
+                onSubmit={(e) => void handleSaveHeaderTerm(e)}
+                className="mt-3 flex flex-wrap items-end gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-700 dark:bg-slate-950/60"
+              >
+                <div>
+                  <label htmlFor="hdr-year" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    Academic year
+                  </label>
+                  <input
+                    id="hdr-year"
+                    type="text"
+                    required
+                    value={termYearInput}
+                    onChange={(e) => setTermYearInput(e.target.value)}
+                    placeholder="2025/2026"
+                    className="mt-1 min-h-[38px] w-32 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="hdr-sem" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    Semester
+                  </label>
+                  <select
+                    id="hdr-sem"
+                    value={termSemInput}
+                    onChange={(e) => setTermSemInput(e.target.value)}
+                    className="mt-1 min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  >
+                    <option value="First Semester">First Semester</option>
+                    <option value="Second Semester">Second Semester</option>
+                    {termSemInput !== 'First Semester' && termSemInput !== 'Second Semester' && (
+                      <option value={termSemInput}>{termSemInput}</option>
+                    )}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingTerm}
+                  className="min-h-[38px] rounded-lg bg-[#0F2942] px-3 text-xs font-semibold text-white hover:bg-[#173a5d] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                >
+                  {savingTerm ? 'Saving...' : 'Save term'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTerm(false)}
+                  className="min-h-[38px] rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
             <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
               Grading scale:{' '}
               {result.gradingScaleName
@@ -946,13 +1051,20 @@ export function ResultDetailView({
                 <label htmlFor="sum-sem" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Semester
                 </label>
-                <input
+                <select
                   id="sum-sem"
-                  type="text"
                   value={sumSemester}
                   onChange={(e) => setSumSemester(e.target.value)}
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                />
+                >
+                  <option value="First Semester">First Semester</option>
+                  <option value="Second Semester">Second Semester</option>
+                  {sumSemester &&
+                    sumSemester !== 'First Semester' &&
+                    sumSemester !== 'Second Semester' && (
+                      <option value={sumSemester}>{sumSemester}</option>
+                    )}
+                </select>
               </div>
               <div>
                 <label htmlFor="sum-att" className="block text-xs font-medium text-slate-700 dark:text-slate-300">

@@ -20,6 +20,8 @@ import {
   removeUngradedSyncedCourse,
   syncEnrolledCoursesToResult,
 } from '../results/results.service.js';
+import { syncAcademicTermDatesToWrapped } from '../wrapped/wrapped.service.js';
+import { canonicalSemesterName, normalizeAcademicYearKey } from '../wrapped/wrappedEngine.js';
 import {
   buildCrossSemesterAttemptHistory,
   computeLocalCourseRiskLevel,
@@ -41,6 +43,13 @@ import {
 } from './academicsEngine.js';
 import { parseRegistrationTextLocally, type ParsedRegistrationCourse } from './registrationPdfExtractor.js';
 
+export interface KnownTermDateDTO {
+  academicYear: string;
+  semester: SemesterName;
+  startDate: string;
+  endDate: string;
+}
+
 export interface StudentAcademicProfileDTO {
   studentId: string;
   institution: string | null;
@@ -59,6 +68,7 @@ export interface StudentAcademicProfileDTO {
   updatedAt: string | null;
   effectiveHoliday: EffectiveHolidayState;
   todayDate: string;
+  knownTermDates?: KnownTermDateDTO[];
 }
 
 export interface EnrolledCourseDTO {
@@ -142,12 +152,16 @@ export async function getStudentAcademicProfile(
        WHERE student_id = $1`,
       [studentId],
     ),
-    pool.query<{ end_date: Date | string; semester_name: string | null }>(
-      `SELECT end_date, semester_name
+    pool.query<{
+      start_date: Date | string;
+      end_date: Date | string;
+      academic_year: string | null;
+      semester_name: string | null;
+    }>(
+      `SELECT start_date, end_date, academic_year, semester_name
        FROM semester_wrapped_periods
        WHERE student_id = $1
-       ORDER BY end_date DESC
-       LIMIT 1`,
+       ORDER BY end_date DESC`,
       [studentId],
     ),
   ]);
@@ -170,6 +184,17 @@ export async function getStudentAcademicProfile(
     holidayKindOverride,
   });
 
+  const knownTermDates: KnownTermDateDTO[] = [];
+  for (const w of wrappedRes.rows) {
+    const normYear = normalizeAcademicYearKey(w.academic_year);
+    const normSem = canonicalSemesterName(w.semester_name);
+    const startDate = toDateKeyOrNull(w.start_date);
+    const endDate = toDateKeyOrNull(w.end_date);
+    if (normYear && normSem && startDate && endDate) {
+      knownTermDates.push({ academicYear: normYear, semester: normSem, startDate, endDate });
+    }
+  }
+
   return {
     studentId,
     institution: row?.institution ?? null,
@@ -188,6 +213,7 @@ export async function getStudentAcademicProfile(
     updatedAt: row?.updated_at ? row.updated_at.toISOString() : null,
     effectiveHoliday,
     todayDate,
+    knownTermDates,
   };
 }
 
@@ -220,6 +246,10 @@ export async function upsertStudentAcademicProfile(
     throw new Error('Term end date must be on or after the term start date.');
   }
 
+  const rawNextYear = patch.academicYear !== undefined ? patch.academicYear : existing.academicYear;
+  const nextYear = rawNextYear ? (normalizeAcademicYearKey(rawNextYear) ?? rawNextYear.trim()) : null;
+  const nextSemester = patch.semester !== undefined ? patch.semester : existing.semester;
+
   await pool.query(
     `INSERT INTO student_academic_profiles (
        student_id, institution, faculty, department, program_level, specialization,
@@ -250,8 +280,8 @@ export async function upsertStudentAcademicProfile(
       patch.programLevel !== undefined ? patch.programLevel : existing.programLevel,
       patch.specialization !== undefined ? patch.specialization : existing.specialization,
       patch.academicGoals !== undefined ? patch.academicGoals : existing.academicGoals,
-      patch.academicYear !== undefined ? patch.academicYear : existing.academicYear,
-      patch.semester !== undefined ? patch.semester : existing.semester,
+      nextYear,
+      nextSemester,
       nextStart,
       nextEnd,
       patch.holidayModeOverride ?? existing.holidayModeOverride,
@@ -260,6 +290,22 @@ export async function upsertStudentAcademicProfile(
       actorUserId,
     ],
   );
+
+  if (nextYear && nextSemester && nextStart && nextEnd) {
+    await syncAcademicTermDatesToWrapped(
+      pool,
+      {
+        studentId,
+        academicYear: nextYear,
+        semester: nextSemester,
+        startDate: nextStart,
+        endDate: nextEnd,
+        actorUserId,
+        overwriteExisting: true,
+      },
+      nowMs,
+    );
+  }
 
   return getStudentAcademicProfile(pool, studentId, nowMs);
 }

@@ -68,6 +68,16 @@ export interface BackupRestoreResultDTO {
   warnings: string[];
 }
 
+export interface SystemResetResultDTO {
+  safetyBackupFilename: string | null;
+  preservedAdminCount: number;
+  preservedCurrentSession: boolean;
+  tablesCleared: number;
+  storageFilesRemoved: number;
+  keptAiProviders: boolean;
+  keptGradingScales: boolean;
+}
+
 export class BackupBusyError extends Error {
   readonly code = 'BACKUP_BUSY';
   readonly status = 409;
@@ -1522,5 +1532,264 @@ export async function restoreBackupFile(params: {
     createSafetyBackup: params.createSafetyBackup,
     keepCurrentSession: params.keepCurrentSession,
     currentSessionId: params.currentSessionId,
+  });
+}
+
+export function selectTablesToTruncateForReset(allPublicTables: ReadonlyArray<string>): string[] {
+  return allPublicTables.filter((t) => t !== 'schema_migrations').sort();
+}
+
+function sanitizeNullableCreator(
+  rows: Array<Record<string, unknown>>,
+  column: string,
+  allowedUserIds: Set<string>,
+): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const val = row[column];
+    if (typeof val === 'string' && !allowedUserIds.has(val)) {
+      return { ...row, [column]: null };
+    }
+    return row;
+  });
+}
+
+async function insertCapturedRows(
+  client: pg.PoolClient,
+  tableName: string,
+  rows: Array<Record<string, unknown>>,
+  tableInfo: LiveTableInfo | undefined,
+): Promise<void> {
+  if (!tableInfo || rows.length === 0) return;
+  const cols = tableInfo.columnOrder.filter((c) => c in rows[0]);
+  if (cols.length === 0) return;
+  const colSql = cols.map(quoteIdent).join(', ');
+  for (const row of rows) {
+    const ph = cols.map((_, idx) => `$${idx + 1}`).join(', ');
+    const vals = cols.map((col) => coerceValueForPgColumn(row[col], tableInfo.columns.get(col)!));
+    await client.query(
+      `INSERT INTO "public".${quoteIdent(tableName)} (${colSql}) VALUES (${ph}) ON CONFLICT DO NOTHING`,
+      vals,
+    );
+  }
+}
+
+export async function resetSystemData(params: {
+  pool: pg.Pool;
+  storageDir: string;
+  backupDir: string;
+  currentAdminUserId: string;
+  currentSessionId: string | null;
+  createSafetyBackup?: boolean;
+  keepAiProviders?: boolean;
+  keepGradingScales?: boolean;
+}): Promise<SystemResetResultDTO> {
+  const {
+    pool,
+    storageDir,
+    backupDir,
+    currentAdminUserId,
+    currentSessionId,
+    createSafetyBackup = true,
+    keepAiProviders = true,
+    keepGradingScales = true,
+  } = params;
+
+  return withBackupLock(async () => {
+    let safetyBackupFilename: string | null = null;
+    if (createSafetyBackup && isBackupDirWritable(backupDir)) {
+      const safety = await createBackupBuffer(pool, storageDir);
+      const saved = await saveBackupBufferToDisk(
+        backupDir,
+        safety.buffer,
+        'safety',
+        safety.createdAt,
+      );
+      safetyBackupFilename = saved.archive.filename;
+    }
+
+    const storageFilesRemoved = collectDirectoryEntries(storageDir).length;
+    const stagedEmpty = stageStorageRestore(storageDir, []);
+
+    const client = await pool.connect();
+    let committed = false;
+    let preservedAdminCount = 0;
+    let preservedCurrentSession = false;
+    let tablesCleared = 0;
+
+    try {
+      await client.query('BEGIN');
+      const schema = await loadLiveSchema(client);
+
+      // 1. Capture admin users (and ensure the acting admin exists)
+      const adminUsersRes = await client.query<Record<string, unknown>>(
+        `SELECT * FROM "public"."users" WHERE role = 'admin'`,
+      );
+      const adminUsers = adminUsersRes.rows;
+      if (!adminUsers.some((u) => u.id === currentAdminUserId)) {
+        throw new BackupValidationError('Current administrator account could not be verified for preservation.');
+      }
+      const adminUserIds = new Set(
+        adminUsers
+          .map((u) => u.id)
+          .filter((id): id is string => typeof id === 'string'),
+      );
+
+      // 2. Capture active admin session so admin stays signed in
+      let capturedSessionRow: Record<string, unknown> | null = null;
+      if (currentSessionId && schema.tables.has('sessions')) {
+        const sesRes = await client.query<Record<string, unknown>>(
+          `SELECT * FROM "public"."sessions" WHERE id = $1 AND user_id = $2 LIMIT 1`,
+          [currentSessionId, currentAdminUserId],
+        );
+        capturedSessionRow = sesRes.rows[0] ?? null;
+      }
+
+      // 3. Optionally capture AI providers/settings & grading scales
+      let capturedAiProviders: Array<Record<string, unknown>> = [];
+      let capturedAiSettings: Array<Record<string, unknown>> = [];
+      if (keepAiProviders) {
+        if (schema.tables.has('ai_providers')) {
+          const res = await client.query<Record<string, unknown>>(
+            `SELECT * FROM "public"."ai_providers"`,
+          );
+          capturedAiProviders = sanitizeNullableCreator(res.rows, 'created_by', adminUserIds);
+        }
+        if (schema.tables.has('ai_settings')) {
+          const res = await client.query<Record<string, unknown>>(
+            `SELECT * FROM "public"."ai_settings"`,
+          );
+          capturedAiSettings = sanitizeNullableCreator(res.rows, 'updated_by', adminUserIds);
+        }
+      }
+
+      let capturedGradingScales: Array<Record<string, unknown>> = [];
+      if (keepGradingScales && schema.tables.has('grading_scales')) {
+        const res = await client.query<Record<string, unknown>>(
+          `SELECT * FROM "public"."grading_scales"`,
+        );
+        capturedGradingScales = sanitizeNullableCreator(res.rows, 'created_by', adminUserIds);
+      }
+
+      // 4. Truncate all public tables except schema_migrations
+      const tablesToTruncate = selectTablesToTruncateForReset(Array.from(schema.tables.keys()));
+      tablesCleared = tablesToTruncate.length;
+      if (tablesToTruncate.length > 0) {
+        const truncateList = tablesToTruncate.map((t) => `"public".${quoteIdent(t)}`).join(', ');
+        await client.query(`TRUNCATE TABLE ${truncateList} RESTART IDENTITY CASCADE`);
+      }
+
+      // 5. Re-insert preserved admin account(s) and current session
+      await insertCapturedRows(client, 'users', adminUsers, schema.tables.get('users'));
+      preservedAdminCount = adminUsers.length;
+
+      if (capturedSessionRow) {
+        await insertCapturedRows(
+          client,
+          'sessions',
+          [capturedSessionRow],
+          schema.tables.get('sessions'),
+        );
+        preservedCurrentSession = true;
+      }
+
+      // 6. Re-seed baseline system defaults & optional preserved configuration
+      if (schema.tables.has('grading_scales')) {
+        if (keepGradingScales && capturedGradingScales.length > 0) {
+          await insertCapturedRows(
+            client,
+            'grading_scales',
+            capturedGradingScales,
+            schema.tables.get('grading_scales'),
+          );
+        } else {
+          await client.query(`
+            INSERT INTO grading_scales (id, name, scale_type, max_score, letter_grades, grade_points, grade_earns_credit, description)
+            VALUES
+              ('10000000-0000-4000-8000-000000000001', 'Scale /20', 'numeric', 20, '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, 'Standard numeric scale out of 20.'),
+              ('10000000-0000-4000-8000-000000000002', 'Scale /100', 'numeric', 100, '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, 'Percentage numeric scale out of 100.'),
+              ('10000000-0000-4000-8000-000000000003', 'Letter Grades (A-F)', 'letter', NULL, '["A+","A","A-","B+","B","B-","C+","C","C-","D+","D","F"]'::jsonb, '{}'::jsonb, '{}'::jsonb, 'Standard letter grading scale.'),
+              ('10000000-0000-4000-8000-000000000004', 'UB /4.0', 'letter', 100, '["A","B+","B","C+","C","D+","D","F"]'::jsonb, '{"A":4,"B+":3.5,"B":3,"C+":2.5,"C":2,"D+":1.5,"D":1,"F":0}'::jsonb, '{"A":true,"B+":true,"B":true,"C+":true,"C":true,"D+":false,"D":false,"F":false}'::jsonb, 'University of Buea 4.0 grading scale (A=4, B+=3.5, B=3, C+=2.5, C=2, D+=1.5, D=1, F=0).')
+            ON CONFLICT (name) DO NOTHING
+          `);
+        }
+      }
+
+      if (schema.tables.has('app_settings')) {
+        await client.query(`
+          INSERT INTO app_settings (key, value)
+          VALUES
+            ('retake_policy', '"all_attempts"'::jsonb),
+            ('weak_course_threshold', '50'::jsonb),
+            ('max_weekly_study_hours', '21'::jsonb)
+          ON CONFLICT (key) DO NOTHING
+        `);
+      }
+
+      if (schema.tables.has('league_family_goal')) {
+        await client.query(`
+          INSERT INTO league_family_goal (id, weekly_hours_target, reward_text)
+          VALUES (1, 25, 'Family movie & treat night')
+          ON CONFLICT (id) DO NOTHING
+        `);
+      }
+
+      if (schema.tables.has('ai_settings')) {
+        if (keepAiProviders && capturedAiSettings.length > 0) {
+          await insertCapturedRows(
+            client,
+            'ai_settings',
+            capturedAiSettings,
+            schema.tables.get('ai_settings'),
+          );
+        } else {
+          await client.query(`
+            INSERT INTO ai_settings (id, daily_message_limit, env_gemini_enabled, env_gemini_model, env_gemini_priority)
+            VALUES (1, 30, TRUE, 'gemini-helium', 900)
+            ON CONFLICT (id) DO NOTHING
+          `);
+        }
+      }
+
+      if (keepAiProviders && capturedAiProviders.length > 0 && schema.tables.has('ai_providers')) {
+        await insertCapturedRows(
+          client,
+          'ai_providers',
+          capturedAiProviders,
+          schema.tables.get('ai_providers'),
+        );
+      }
+
+      await client.query('COMMIT');
+      committed = true;
+    } catch (err) {
+      if (!committed) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // Ignore rollback failure
+        }
+      }
+      fs.rmSync(stagedEmpty.stageDir, { recursive: true, force: true });
+      fs.rmSync(stagedEmpty.backupPrevDir, { recursive: true, force: true });
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    swapStagedStorageIntoPlace(storageDir, stagedEmpty.stageDir, stagedEmpty.backupPrevDir);
+
+    if (isBackupDirWritable(backupDir)) {
+      syncStatusAfterChange(backupDir);
+    }
+
+    return {
+      safetyBackupFilename,
+      preservedAdminCount,
+      preservedCurrentSession,
+      tablesCleared,
+      storageFilesRemoved,
+      keptAiProviders: Boolean(keepAiProviders),
+      keptGradingScales: Boolean(keepGradingScales),
+    };
   });
 }

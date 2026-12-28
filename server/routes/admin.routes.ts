@@ -43,6 +43,7 @@ import {
   inspectBackupFile,
   isBackupDirWritable,
   listBackupArchives,
+  resetSystemData,
   resolveSafeBackupPath,
   restoreBackupBuffer,
   restoreBackupFile,
@@ -148,6 +149,15 @@ const restoreRequestSchema = z.object({
   }),
   createSafetyBackup: z.boolean().optional().default(true),
   keepCurrentSession: z.boolean().optional().default(true),
+});
+
+const resetSystemSchema = z.object({
+  confirmText: z.literal('RESET', {
+    message: 'Type RESET in capital letters to confirm.',
+  }),
+  createSafetyBackup: z.boolean().optional().default(true),
+  keepAiProviders: z.boolean().optional().default(true),
+  keepGradingScales: z.boolean().optional().default(true),
 });
 
 function parseFormBool(value: unknown, fallback: boolean): boolean {
@@ -499,6 +509,54 @@ export function createAdminRouter(
       throw err;
     } finally {
       cleanupTempFile(file.path);
+    }
+  }));
+
+  router.post('/reset-system', asyncHandler(async (req, res) => {
+    const parsed = resetSystemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Type RESET in capital letters to confirm.',
+        code: 'CONFIRMATION_REQUIRED',
+      });
+      return;
+    }
+
+    try {
+      const result = await resetSystemData({
+        pool,
+        storageDir,
+        backupDir,
+        currentAdminUserId: req.auth!.user.id,
+        currentSessionId: req.auth!.session.id,
+        createSafetyBackup: parsed.data.createSafetyBackup,
+        keepAiProviders: parsed.data.keepAiProviders,
+        keepGradingScales: parsed.data.keepGradingScales,
+      });
+
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.system_reset',
+        outcome: 'success',
+        details: {
+          safetyBackupFilename: result.safetyBackupFilename,
+          preservedAdminCount: result.preservedAdminCount,
+          tablesCleared: result.tablesCleared,
+          storageFilesRemoved: result.storageFilesRemoved,
+          keptAiProviders: result.keptAiProviders,
+          keptGradingScales: result.keptGradingScales,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+
+      res.status(200).json({
+        result,
+        backupStatus: getBackupStatus(backupDir),
+      });
+    } catch (err) {
+      if (handleBackupError(res, err)) return;
+      throw err;
     }
   }));
 

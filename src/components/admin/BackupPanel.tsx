@@ -9,6 +9,7 @@ import {
   Info,
   Loader2,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   Upload,
@@ -23,6 +24,7 @@ import type {
   BackupListResponseDTO,
   BackupRestoreResultDTO,
   BackupStatusDTO,
+  SystemResetResultDTO,
 } from '../../types';
 
 interface BackupPanelProps {
@@ -106,6 +108,15 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
     null,
   );
   const [lastRestoreResult, setLastRestoreResult] = useState<BackupRestoreResultDTO | null>(null);
+
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resetSafetyBackup, setResetSafetyBackup] = useState(true);
+  const [resetKeepAiProviders, setResetKeepAiProviders] = useState(true);
+  const [resetKeepGradingScales, setResetKeepGradingScales] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const [resetModalError, setResetModalError] = useState<string | null>(null);
+  const [lastResetResult, setLastResetResult] = useState<SystemResetResultDTO | null>(null);
 
   const loadBackups = useCallback(async () => {
     setLoading(true);
@@ -346,6 +357,50 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
     }
   };
 
+  const openResetModal = () => {
+    setResetConfirmText('');
+    setResetModalError(null);
+    setResetSafetyBackup(Boolean(data?.isWritable));
+    setResetKeepAiProviders(true);
+    setResetKeepGradingScales(true);
+    setShowResetModal(true);
+  };
+
+  const handleConfirmReset = async () => {
+    if (resetConfirmText !== 'RESET') return;
+    setResetting(true);
+    setResetModalError(null);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{
+        result: SystemResetResultDTO;
+        backupStatus?: BackupStatusDTO;
+      }>('/api/admin/reset-system', {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmText: 'RESET',
+          createSafetyBackup: resetSafetyBackup,
+          keepAiProviders: resetKeepAiProviders,
+          keepGradingScales: resetKeepGradingScales,
+        }),
+      });
+      setShowResetModal(false);
+      setResetConfirmText('');
+      setLastResetResult(res.result);
+      setLastRestoreResult(null);
+      setFeedback({
+        kind: 'success',
+        message: `System reset complete: cleared ${res.result.tablesCleared} tables and ${res.result.storageFilesRemoved} stored files while keeping ${res.result.preservedAdminCount} admin account(s).`,
+      });
+      await loadBackups();
+      onDataChanged?.();
+    } catch (err) {
+      setResetModalError(err instanceof ApiError ? err.message : 'System reset failed.');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="space-y-4" aria-busy="true">
@@ -374,7 +429,8 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
 
   const { backupStatus, archives, isWritable, retentionLimit, maxUploadBytes } = data;
   const totalStoredBytes = archives.reduce((acc, item) => acc + item.sizeBytes, 0);
-  const busy = creating || exporting || restoring || inspectingUpload || inspectingName !== null;
+  const busy =
+    creating || exporting || restoring || resetting || inspectingUpload || inspectingName !== null;
 
   return (
     <div className="space-y-6">
@@ -570,6 +626,33 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
         </section>
       )}
 
+      {lastResetResult && (
+        <section className="rounded-2xl border border-amber-200 bg-white p-5 dark:border-amber-900/60 dark:bg-slate-900">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-amber-900 dark:text-amber-300">
+                Latest System Reset Summary
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                {lastResetResult.tablesCleared} tables reset · {lastResetResult.storageFilesRemoved}{' '}
+                stored files cleared · {lastResetResult.preservedAdminCount} admin account(s) kept
+                {lastResetResult.safetyBackupFilename
+                  ? ` · Safety copy: ${lastResetResult.safetyBackupFilename}`
+                  : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastResetResult(null)}
+              aria-label="Close reset summary"
+              className="rounded-lg p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -742,6 +825,36 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
             })}
           </ul>
         )}
+      </section>
+
+      <section className="rounded-2xl border border-red-200 bg-white p-5 sm:p-6 dark:border-red-900/60 dark:bg-slate-900">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+              <RotateCcw className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                Reset System Data (Clear All Test Data)
+              </h2>
+              <p className="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-400">
+                Wipes students, parents, courses, results, focus sessions, league scores, planner
+                items, quizzes, wrapped reports, and uploaded files so you can start fresh while
+                keeping administrator account(s) signed in.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={openResetModal}
+            disabled={busy}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-800 dark:bg-red-600 dark:hover:bg-red-500"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            Reset Database...
+          </button>
+        </div>
       </section>
 
       {pendingRestore && (
@@ -935,6 +1048,177 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
                   <ArchiveRestore className="h-4 w-4" aria-hidden="true" />
                 )}
                 {restoring ? 'Restoring data...' : 'Restore Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showResetModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-modal-title"
+        >
+          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-xl sm:rounded-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                  <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="reset-modal-title"
+                    className="text-base font-bold text-slate-900 dark:text-slate-100"
+                  >
+                    Reset System Database
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Removes all student, parent, academic, and activity data except administrator
+                    accounts.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !resetting && setShowResetModal(false)}
+                disabled={resetting}
+                aria-label="Close reset dialog"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-red-200 bg-red-50/70 p-3 text-xs dark:border-red-900/50 dark:bg-red-950/30">
+                  <p className="font-semibold text-red-900 dark:text-red-200">Will be cleared</p>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-red-800 dark:text-red-300">
+                    <li>Student &amp; parent user accounts</li>
+                    <li>Academics, courses, results &amp; PDFs</li>
+                    <li>Focus sessions, XP, league &amp; wrapped</li>
+                    <li>Planner items, quizzes &amp; AI chats</li>
+                    <li>Uploaded files &amp; Tool Centre packages</li>
+                  </ul>
+                </div>
+
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                  <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+                    Will be preserved
+                  </p>
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-emerald-800 dark:text-emerald-300">
+                    <li>All administrator account(s)</li>
+                    <li>Your active administrator session</li>
+                    <li>Default app &amp; league goal settings</li>
+                    <li>Optional: AI providers &amp; grading scales</li>
+                    <li>Existing backup archives in storage</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-800/40">
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={resetSafetyBackup}
+                    disabled={!isWritable || resetting}
+                    onChange={(e) => setResetSafetyBackup(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0F2942]"
+                  />
+                  <span>
+                    <span className="font-semibold">Create a safety backup before resetting</span>
+                    <span className="block text-slate-500 dark:text-slate-400">
+                      {isWritable
+                        ? 'Saves a full snapshot beforehand so you can restore later if needed.'
+                        : 'Unavailable while /app/backups is mounted read-only.'}
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={resetKeepAiProviders}
+                    disabled={resetting}
+                    onChange={(e) => setResetKeepAiProviders(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0F2942]"
+                  />
+                  <span>
+                    <span className="font-semibold">Keep configured AI providers &amp; API keys</span>
+                    <span className="block text-slate-500 dark:text-slate-400">
+                      Preserves saved provider credentials and daily message limits.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={resetKeepGradingScales}
+                    disabled={resetting}
+                    onChange={(e) => setResetKeepGradingScales(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0F2942]"
+                  />
+                  <span>
+                    <span className="font-semibold">Keep custom grading scales</span>
+                    <span className="block text-slate-500 dark:text-slate-400">
+                      Otherwise only default grading scales are restored.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 dark:border-red-900/60 dark:bg-red-950/35">
+                <p className="text-xs font-semibold text-red-900 dark:text-red-200">
+                  This clears all non-admin records and uploaded files immediately.
+                </p>
+                <label className="mt-2 block text-xs text-red-800 dark:text-red-300">
+                  Type <span className="font-mono font-bold">RESET</span> to confirm:
+                  <input
+                    type="text"
+                    value={resetConfirmText}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    disabled={resetting}
+                    placeholder="RESET"
+                    autoComplete="off"
+                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-red-300 bg-white px-3 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:outline-none dark:border-red-800 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+              </div>
+
+              {resetModalError && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-red-300 bg-red-100/70 px-3 py-2 text-xs font-medium text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200"
+                >
+                  {resetModalError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col-reverse gap-2 border-t border-slate-100 px-5 py-4 sm:flex-row sm:justify-end dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowResetModal(false)}
+                disabled={resetting}
+                className="min-h-[44px] rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmReset()}
+                disabled={resetConfirmText !== 'RESET' || resetting}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500"
+              >
+                {resetting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                )}
+                {resetting ? 'Resetting database...' : 'Reset Database Now'}
               </button>
             </div>
           </div>

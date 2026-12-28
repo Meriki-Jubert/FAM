@@ -686,6 +686,16 @@ export interface BackupRestoreResultDTO {
   warnings: string[];
 }
 
+export interface SystemResetResultDTO {
+  safetyBackupFilename: string | null;
+  preservedAdminCount: number;
+  preservedCurrentSession: boolean;
+  tablesCleared: number;
+  storageFilesRemoved: number;
+  keptAiProviders: boolean;
+  keptGradingScales: boolean;
+}
+
 export interface ParentChildDashboardCard {
   studentId: string;
   username: string;
@@ -1288,6 +1298,12 @@ export interface StudentAcademicProfileDTO {
   updatedAt: string | null;
   effectiveHoliday: EffectiveHolidayState;
   todayDate: string;
+  knownTermDates?: Array<{
+    academicYear: string;
+    semester: SemesterName;
+    startDate: string;
+    endDate: string;
+  }>;
 }
 
 export interface EnrolledCourseDTO {

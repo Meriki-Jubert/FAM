@@ -116,6 +116,113 @@ export async function getWrappedPeriodById(
   return mapPeriodRow(res.rows[0], nowMs);
 }
 
+export async function listWrappedAvailableAcademicYears(
+  pool: pg.Pool,
+  studentId: string,
+  periods: WrappedPeriodDTO[],
+): Promise<string[]> {
+  const [profileRes, resultsRes] = await Promise.all([
+    pool.query<{ academic_year: string | null }>(
+      `SELECT academic_year FROM student_academic_profiles WHERE student_id = $1 LIMIT 1`,
+      [studentId],
+    ),
+    pool.query<{ academic_year: string }>(
+      `SELECT DISTINCT academic_year
+       FROM academic_results
+       WHERE student_id = $1 AND deleted_at IS NULL`,
+      [studentId],
+    ),
+  ]);
+
+  const years = new Set<string>();
+  for (const p of periods) {
+    const norm = normalizeAcademicYearKey(p.academicYear);
+    if (norm) years.add(norm);
+  }
+  const profYear = normalizeAcademicYearKey(profileRes.rows[0]?.academic_year);
+  if (profYear) years.add(profYear);
+  for (const row of resultsRes.rows) {
+    const norm = normalizeAcademicYearKey(row.academic_year);
+    if (norm) years.add(norm);
+  }
+
+  return Array.from(years).sort((a, b) => {
+    const sa = Number((/^(\d{4})/.exec(a) ?? [])[1] ?? 0);
+    const sb = Number((/^(\d{4})/.exec(b) ?? [])[1] ?? 0);
+    return sb - sa;
+  });
+}
+
+export async function syncAcademicTermDatesToWrapped(
+  pool: pg.Pool,
+  input: {
+    studentId: string;
+    academicYear: string | null | undefined;
+    semester: string | null | undefined;
+    startDate: string | null | undefined;
+    endDate: string | null | undefined;
+    actorUserId: string;
+    overwriteExisting: boolean;
+  },
+  nowMs: number = Date.now(),
+): Promise<WrappedPeriodDTO | null> {
+  const normYear = normalizeAcademicYearKey(input.academicYear);
+  const normSem = canonicalSemesterName(input.semester);
+  const startDate = input.startDate?.trim() || '';
+  const endDate = input.endDate?.trim() || '';
+  if (!normYear || !normSem || !startDate || !endDate) {
+    return null;
+  }
+
+  // Validate date format & endDate >= startDate cleanly
+  try {
+    getWrappedPeriodBounds(startDate, endDate);
+  } catch {
+    return null;
+  }
+
+  const existing = await listWrappedPeriodsForStudent(pool, input.studentId, nowMs);
+  const match = existing.find(
+    (p) =>
+      normalizeAcademicYearKey(p.academicYear) === normYear &&
+      canonicalSemesterName(p.semesterName) === normSem,
+  );
+
+  if (match) {
+    if (!input.overwriteExisting) {
+      return match;
+    }
+    if (match.startDate === startDate && match.endDate === endDate) {
+      return match;
+    }
+    return updateWrappedPeriod(
+      pool,
+      match.id,
+      {
+        startDate,
+        endDate,
+        academicYear: normYear,
+        semesterName: normSem,
+      },
+      nowMs,
+    );
+  }
+
+  return createWrappedPeriod(
+    pool,
+    {
+      studentId: input.studentId,
+      label: `${normSem} · ${normYear}`,
+      startDate,
+      endDate,
+      academicYear: normYear,
+      semesterName: normSem,
+      createdBy: input.actorUserId,
+    },
+    nowMs,
+  );
+}
+
 export async function createWrappedPeriod(
   pool: pg.Pool,
   input: {

@@ -71,14 +71,16 @@ function defaultAcademicYearUi(): string {
 
 interface WrappedPanelProps {
   currentUser: User;
+  onOpenAcademics?: () => void;
 }
 
-export function WrappedPanel({ currentUser }: WrappedPanelProps) {
+export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps) {
   const isAdmin = currentUser.role === 'admin';
   const isStudent = currentUser.role === 'student';
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [availableAcademicYears, setAvailableAcademicYears] = useState<string[]>([]);
   const [periods, setPeriods] = useState<WrappedPeriodDTO[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const [selectedSemester, setSelectedSemester] = useState<CanonicalSemester>('First Semester');
@@ -131,6 +133,7 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
         const data = await apiRequest<WrappedApiResponse>(`/api/wrapped${qs ? `?${qs}` : ''}`);
         setStudents(data.students);
         setSelectedStudentId(data.selectedStudentId ?? '');
+        setAvailableAcademicYears(data.availableAcademicYears ?? []);
         setPeriods(data.periods);
         setReport(data.report);
 
@@ -145,7 +148,10 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
           setSelectedPeriodId(active.id);
         } else {
           const fallback = data.periods[0] ?? null;
-          setSelectedYear(normalizeYearUi(fallback?.academicYear));
+          setSelectedYear(
+            normalizeYearUi(fallback?.academicYear) ||
+              (data.availableAcademicYears?.[0] ? normalizeYearUi(data.availableAcademicYears[0]) : ''),
+          );
           setSelectedSemester(canonicalSemUi(fallback?.semesterName) ?? 'First Semester');
           setSelectedPeriodId(fallback?.id ?? '');
         }
@@ -165,9 +171,10 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
 
   const yearOptions = Array.from(
     new Set(
-      periods
-        .map((p) => normalizeYearUi(p.academicYear))
-        .filter((y) => Boolean(y)),
+      [
+        ...periods.map((p) => normalizeYearUi(p.academicYear)),
+        ...availableAcademicYears.map((y) => normalizeYearUi(y)),
+      ].filter((y) => Boolean(y)),
     ),
   ).sort((a, b) => {
     const ya = Number((/^(\d{4})/.exec(a) ?? [])[1] ?? 0);
@@ -707,7 +714,7 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             ? 'No student accounts exist yet.'
             : 'No students are linked to your account yet.'}
         </div>
-      ) : periods.length === 0 ? (
+      ) : periods.length === 0 && !selectedYear ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
             No semester dates configured yet
@@ -715,8 +722,17 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
             {isAdmin
               ? 'Use Add semester above to set the Academic Year, First/Second Semester, and start/end dates.'
-              : 'Ask the family administrator to set your semester start and end dates.'}
+              : 'Set your Academic Year, Active Semester, and Term Start / End Dates in Academics (or ask the administrator).'}
           </p>
+          {isStudent && onOpenAcademics && (
+            <button
+              type="button"
+              onClick={onOpenAcademics}
+              className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-5 text-sm font-medium text-white hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950"
+            >
+              Go to Academics to set term dates
+            </button>
+          )}
         </div>
       ) : !report && selectedYear ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
@@ -724,7 +740,9 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             No dates set for {selectedYear} · {selectedSemester}
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            Semester Wrapped unlocks strictly after a semester ends.
+            {isStudent
+              ? 'Switch Active Semester & set Term Start / End Dates in Academics, or ask the administrator, to unlock this semester.'
+              : 'Semester Wrapped unlocks strictly after a semester ends.'}
           </p>
           {isAdmin && (
             <button
@@ -734,6 +752,15 @@ export function WrappedPanel({ currentUser }: WrappedPanelProps) {
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               Set dates for {selectedSemester}
+            </button>
+          )}
+          {isStudent && onOpenAcademics && (
+            <button
+              type="button"
+              onClick={onOpenAcademics}
+              className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-5 text-sm font-medium text-white hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950"
+            >
+              Set {selectedSemester} dates in Academics
             </button>
           )}
         </div>

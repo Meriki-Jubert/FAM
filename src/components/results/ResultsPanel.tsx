@@ -27,6 +27,11 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
   const [results, setResults] = useState<AcademicResultSummary[]>([]);
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [myScale, setMyScale] = useState<GradingScale | null>(null);
+  const [myProfileDefaults, setMyProfileDefaults] = useState<{
+    institution: string;
+    academicYear: string;
+    semester: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +46,7 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
   const [showUpload, setShowUpload] = useState(false);
   const [institution, setInstitution] = useState('');
   const [academicYear, setAcademicYear] = useState('');
-  const [semester, setSemester] = useState('');
+  const [semester, setSemester] = useState('First Semester');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -71,21 +76,44 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
         requests.push(apiRequest<{ students: StudentSummary[] }>('/api/students'));
       } else {
         requests.push(apiRequest<{ scale: GradingScale | null }>('/api/results/my-scale'));
+        requests.push(
+          apiRequest<{
+            profile: {
+              institution: string | null;
+              academicYear: string | null;
+              semester: string | null;
+            };
+          }>(`/api/academics/students/${currentUser.id}/profile`).catch(() => null),
+        );
       }
 
-      const [resData, extra] = await Promise.all(requests);
+      const [resData, extra, profWrap] = await Promise.all(requests);
       setResults((resData as { results: AcademicResultSummary[] }).results);
       if (currentUser.role !== 'student') {
         setStudents((extra as { students: StudentSummary[] }).students);
       } else {
         setMyScale((extra as { scale: GradingScale | null }).scale);
+        const prof = (profWrap as {
+          profile?: {
+            institution: string | null;
+            academicYear: string | null;
+            semester: string | null;
+          };
+        } | null)?.profile;
+        if (prof) {
+          setMyProfileDefaults({
+            institution: prof.institution ?? '',
+            academicYear: prof.academicYear ?? '',
+            semester: prof.semester ?? 'First Semester',
+          });
+        }
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load results.');
     } finally {
       setLoading(false);
     }
-  }, [currentUser.role, studentFilter, yearFilter, semesterFilter, statusFilter, showDeleted]);
+  }, [currentUser.id, currentUser.role, studentFilter, yearFilter, semesterFilter, statusFilter, showDeleted]);
 
   useEffect(() => {
     void loadData();
@@ -174,6 +202,11 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
             type="button"
             onClick={() => {
               setUploadError(null);
+              const nowY = new Date().getUTCFullYear();
+              const defaultYr = `${nowY - 1}/${nowY}`;
+              setInstitution(myProfileDefaults?.institution || results[0]?.institution || '');
+              setAcademicYear(myProfileDefaults?.academicYear || defaultYr);
+              setSemester(myProfileDefaults?.semester || 'First Semester');
               setShowUpload(true);
             }}
             className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-medium text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
@@ -402,26 +435,40 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
                   <input
                     id="up-year"
                     type="text"
+                    list="upload-year-presets"
                     required
                     value={academicYear}
                     onChange={(e) => setAcademicYear(e.target.value)}
-                    placeholder="e.g. 2025-2026"
+                    placeholder="e.g. 2025/2026"
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
+                  <datalist id="upload-year-presets">
+                    {Array.from(
+                      new Set([
+                        ...yearOptions,
+                        `${new Date().getUTCFullYear() - 2}/${new Date().getUTCFullYear() - 1}`,
+                        `${new Date().getUTCFullYear() - 1}/${new Date().getUTCFullYear()}`,
+                        `${new Date().getUTCFullYear()}/${new Date().getUTCFullYear() + 1}`,
+                      ]),
+                    ).map((y) => (
+                      <option key={y} value={y} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label htmlFor="up-sem" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
                     Semester
                   </label>
-                  <input
+                  <select
                     id="up-sem"
-                    type="text"
                     required
                     value={semester}
                     onChange={(e) => setSemester(e.target.value)}
-                    placeholder="e.g. Semester 1"
                     className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
+                  >
+                    <option value="First Semester">First Semester</option>
+                    <option value="Second Semester">Second Semester</option>
+                  </select>
                 </div>
               </div>
 
