@@ -9,6 +9,7 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import { buildCompactAcademicContextPrompt } from '../modules/academics/academicContext.service.js';
 import {
   acknowledgeAiNotice,
   consumeDailyMessageSlot,
@@ -540,7 +541,12 @@ export function createAiRouter(
       let systemInstruction: string;
       let childLegend: Array<{ label: string; studentId: string; displayName: string; firstName?: string }> = [];
       if (role === 'student') {
-        systemInstruction = buildStudentTutorSystemPrompt(tutorMode ?? 'teach', attachedNotes);
+        const academicContextLine = await buildCompactAcademicContextPrompt(pool, viewer.id, 'student');
+        systemInstruction = buildStudentTutorSystemPrompt(
+          tutorMode ?? 'teach',
+          attachedNotes,
+          academicContextLine,
+        );
       } else {
         const ctx = await buildParentCompanionContext(pool, linkedStudents);
         systemInstruction = ctx.systemInstruction;

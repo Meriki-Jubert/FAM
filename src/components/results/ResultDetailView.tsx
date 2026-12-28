@@ -22,6 +22,7 @@ import type {
   AcademicResultDetail,
   ExtractedCourseRow,
   ExtractionFlag,
+  ResultAutoMatchSummaryDTO,
   ResultGrade,
   User,
 } from '../../types';
@@ -63,6 +64,8 @@ export function ResultDetailView({
   const [selectedExtracted, setSelectedExtracted] = useState<Record<number, boolean>>({});
   const [reExtracting, setReExtracting] = useState(false);
   const [importingSelected, setImportingSelected] = useState(false);
+  const [autoMatchLoading, setAutoMatchLoading] = useState(false);
+  const [autoMatchSummary, setAutoMatchSummary] = useState<ResultAutoMatchSummaryDTO | null>(null);
   const [showAiConsentModal, setShowAiConsentModal] = useState(false);
   const [aiExtracting, setAiExtracting] = useState(false);
 
@@ -731,9 +734,96 @@ export function ResultDetailView({
                 </div>
               );
             })()}
+            {result.grades.length > 0 && (
+              <button
+                type="button"
+                disabled={autoMatchLoading}
+                onClick={async () => {
+                  setAutoMatchLoading(true);
+                  try {
+                    const res = await apiRequest<{ match: ResultAutoMatchSummaryDTO }>(
+                      `/api/academics/students/${result.studentId}/match-result`,
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          academicYear: result.academicYear,
+                          semester:
+                            result.semester === 'First Semester' || result.semester === 'Second Semester'
+                              ? result.semester
+                              : undefined,
+                          rows: result.grades.map((g) => ({
+                            courseCode: g.courseCode,
+                            courseName: g.courseName,
+                            creditValue: g.creditValue,
+                            caMark: g.caMark,
+                            examMark: g.examMark,
+                            mark: g.mark,
+                            grade: g.grade,
+                          })),
+                        }),
+                      },
+                    );
+                    setAutoMatchSummary(res.match);
+                  } catch (err) {
+                    setError(
+                      err instanceof ApiError
+                        ? err.message
+                        : 'Could not compare grades with enrolled courses.',
+                    );
+                  } finally {
+                    setAutoMatchLoading(false);
+                  }
+                }}
+                className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {autoMatchLoading ? 'Checking...' : 'Check vs enrolled courses'}
+              </button>
+            )}
           </div>
         </div>
       </section>
+
+      {autoMatchSummary && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold text-slate-900 dark:text-slate-100">
+              Enrolled course check: {autoMatchSummary.matchedCount} matched ·{' '}
+              {autoMatchSummary.mismatchCount} mismatch · {autoMatchSummary.unregisteredCount}{' '}
+              unregistered
+            </p>
+            <button
+              type="button"
+              onClick={() => setAutoMatchSummary(null)}
+              className="text-slate-500 underline underline-offset-2 hover:text-slate-800 dark:text-slate-400"
+            >
+              Close
+            </button>
+          </div>
+          <ul className="mt-2 space-y-1.5">
+            {autoMatchSummary.rows.map((row, idx) => (
+              <li
+                key={`${row.inputCourseCode}-${idx}`}
+                className="flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-100 pt-1.5 dark:border-slate-800"
+              >
+                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                  {row.normalizedCode}
+                </span>
+                <span
+                  className={
+                    row.matchStatus === 'matched'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : row.matchStatus === 'unregistered'
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                  }
+                >
+                  {row.notes.join(' ')}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {feedback && (
         <div

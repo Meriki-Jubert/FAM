@@ -7,6 +7,8 @@ import {
   getDoualaDayBounds,
 } from '../focus/doualaTime.js';
 import { getStudentFocusReport, startFocusSession, type FocusSessionDTO } from '../focus/focus.service.js';
+import { getPlannerActiveCourseScope } from '../academics/academics.service.js';
+import type { EffectiveHolidayState } from '../academics/academicsEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
 import {
   generateDailyStudyPlan,
@@ -106,6 +108,13 @@ export interface StudentPlannerViewDTO {
   courses: Array<{ courseCode: string; courseName: string; creditValue: number }>;
   adherence: PlannerAdherenceSummary;
   weakTopics?: Array<{ id: string; courseCode: string; topic: string; missCount: number }>;
+  academicContext?: {
+    department: string | null;
+    programLevel: string | null;
+    activeTermLabel: string | null;
+    effectiveHoliday: EffectiveHolidayState;
+    activeCourseFilterApplied: boolean;
+  };
 }
 
 /**
@@ -646,10 +655,12 @@ async function buildCourseInputsForStudent(
 ): Promise<{
   courseInputs: PlannerCourseInput[];
   courseOptions: Array<{ courseCode: string; courseName: string; creditValue: number }>;
+  academicContext: NonNullable<StudentPlannerViewDTO['academicContext']>;
 }> {
-  const [focusReport, gpaReport] = await Promise.all([
+  const [focusReport, gpaReport, scope] = await Promise.all([
     getStudentFocusReport(pool, studentId, nowMs),
     getStudentGpaReport(pool, studentId),
+    getPlannerActiveCourseScope(pool, studentId, nowMs),
   ]);
 
   const weakCodes = new Set<string>();
@@ -663,40 +674,131 @@ async function buildCourseInputsForStudent(
       resitMap.set(rs.courseCode.trim().toUpperCase(), { status: rs.effectiveStatus });
     }
   }
+  for (const rc of scope.unresolvedResitCodes) {
+    const upper = rc.trim().toUpperCase();
+    if (!resitMap.has(upper)) {
+      resitMap.set(upper, { status: 'pending' });
+    }
+  }
 
   const suggestionByCode = new Map(
     focusReport.suggestions.map((s) => [s.courseCode.trim().toUpperCase(), s]),
   );
 
-  const courseInputs: PlannerCourseInput[] = focusReport.courses.map((c) => {
-    const code = c.courseCode.trim().toUpperCase();
-    const sug = suggestionByCode.get(code);
-    const resit = resitMap.get(code);
-    const missingWeeklyHours = sug
-      ? Math.max(0, sug.suggestedHours - sug.currentWeekHours)
-      : 0;
-    return {
-      courseCode: code,
+  // When active-term enrolled courses exist, scope planner strictly to those active courses
+  // (+ unresolved resits/carry-overs, and upcoming preview courses during sem1_to_sem2 holiday).
+  // Never drag old passed courses into the active semester plan.
+  let courseInputs: PlannerCourseInput[];
+  let courseOptions: Array<{ courseCode: string; courseName: string; creditValue: number }>;
+  const activeCourseFilterApplied = scope.hasActiveTermCourses || (scope.effectiveHoliday.isHoliday && scope.previewCourses.length > 0);
+
+  if (activeCourseFilterApplied) {
+    const byCode = new Map<string, PlannerCourseInput>();
+    const optionsByCode = new Map<string, { courseCode: string; courseName: string; creditValue: number }>();
+
+    const sourceList =
+      scope.effectiveHoliday.isHoliday && scope.effectiveHoliday.holidayKind === 'sem1_to_sem2' && scope.previewCourses.length > 0
+        ? [...scope.previewCourses, ...scope.courses.filter((c) => c.enrollmentType !== 'regular')]
+        : scope.courses;
+
+    for (const ec of sourceList) {
+      const code = ec.courseCode.trim().toUpperCase();
+      const sug = suggestionByCode.get(code);
+      const resit = resitMap.get(code);
+      const isResitOrCo = ec.enrollmentType === 'resit' || ec.enrollmentType === 'carry_over' || Boolean(resit && resit.status !== 'passed');
+      const caPct = ec.caMark !== null && ec.caMaxMark > 0 ? Math.round((ec.caMark / ec.caMaxMark) * 100) : null;
+      byCode.set(code, {
+        courseCode: code,
+        courseName: ec.courseName,
+        creditValue: ec.creditValue,
+        grade: null,
+        percentMark: caPct,
+        earnsCredit: null,
+        isWeak: ec.riskLevel !== 'low' || weakCodes.has(code) || Boolean(sug?.isWeak),
+        isResit: isResitOrCo,
+        resitStatus: resit?.status ?? (isResitOrCo ? 'registered' : null),
+        missingWeeklyHours: sug ? Math.max(0, sug.suggestedHours - sug.currentWeekHours) : Math.max(1, ec.creditValue * 0.5),
+        excluded: false,
+      });
+      optionsByCode.set(code, {
+        courseCode: code,
+        courseName: ec.courseName,
+        creditValue: ec.creditValue,
+      });
+    }
+
+    // Ensure unresolved resits/carry-overs remain surfaced during end_of_year holidays
+    if (scope.effectiveHoliday.isHoliday && scope.effectiveHoliday.holidayKind === 'end_of_year') {
+      for (const c of focusReport.courses) {
+        const code = c.courseCode.trim().toUpperCase();
+        const resit = resitMap.get(code);
+        if (!byCode.has(code) && resit && resit.status !== 'passed') {
+          const sug = suggestionByCode.get(code);
+          byCode.set(code, {
+            courseCode: code,
+            courseName: c.courseName,
+            creditValue: c.creditValue,
+            grade: c.grade,
+            percentMark: c.percentMark,
+            earnsCredit: c.earnsCredit,
+            isWeak: true,
+            isResit: true,
+            resitStatus: resit.status,
+            missingWeeklyHours: sug ? Math.max(0, sug.suggestedHours - sug.currentWeekHours) : 2,
+            excluded: false,
+          });
+          optionsByCode.set(code, {
+            courseCode: code,
+            courseName: c.courseName,
+            creditValue: c.creditValue,
+          });
+        }
+      }
+    }
+
+    courseInputs = Array.from(byCode.values());
+    courseOptions = Array.from(optionsByCode.values());
+  } else {
+    courseInputs = focusReport.courses.map((c) => {
+      const code = c.courseCode.trim().toUpperCase();
+      const sug = suggestionByCode.get(code);
+      const resit = resitMap.get(code);
+      const missingWeeklyHours = sug
+        ? Math.max(0, sug.suggestedHours - sug.currentWeekHours)
+        : 0;
+      return {
+        courseCode: code,
+        courseName: c.courseName,
+        creditValue: c.creditValue,
+        grade: c.grade,
+        percentMark: c.percentMark,
+        earnsCredit: c.earnsCredit,
+        isWeak: weakCodes.has(code) || Boolean(sug?.isWeak),
+        isResit: Boolean(resit && resit.status !== 'passed'),
+        resitStatus: resit?.status ?? null,
+        missingWeeklyHours,
+        excluded: c.excluded,
+      };
+    });
+
+    courseOptions = focusReport.courses.map((c) => ({
+      courseCode: c.courseCode,
       courseName: c.courseName,
       creditValue: c.creditValue,
-      grade: c.grade,
-      percentMark: c.percentMark,
-      earnsCredit: c.earnsCredit,
-      isWeak: weakCodes.has(code) || Boolean(sug?.isWeak),
-      isResit: Boolean(resit && resit.status !== 'passed'),
-      resitStatus: resit?.status ?? null,
-      missingWeeklyHours,
-      excluded: c.excluded,
-    };
-  });
+    }));
+  }
 
-  const courseOptions = focusReport.courses.map((c) => ({
-    courseCode: c.courseCode,
-    courseName: c.courseName,
-    creditValue: c.creditValue,
-  }));
-
-  return { courseInputs, courseOptions };
+  return {
+    courseInputs,
+    courseOptions,
+    academicContext: {
+      department: scope.department,
+      programLevel: scope.programLevel,
+      activeTermLabel: scope.activeTermLabel,
+      effectiveHoliday: scope.effectiveHoliday,
+      activeCourseFilterApplied,
+    },
+  };
 }
 
 export async function generateAndSaveTodayPlan(
@@ -709,7 +811,7 @@ export async function generateAndSaveTodayPlan(
   const parts = getDoualaDateParts(nowMs);
   const nowMinutes = parts.hour * 60 + parts.minute;
 
-  const [settings, storedCheckin, deadlines, dismissalStats, { courseInputs }] = await Promise.all([
+  const [settings, storedCheckin, deadlines, dismissalStats, { courseInputs, academicContext }] = await Promise.all([
     getPlannerSettings(pool, studentId),
     options.overrideCheckin ? Promise.resolve(null) : getPlannerCheckin(pool, studentId, todayDate),
     listPlannerDeadlines(pool, studentId),
@@ -717,14 +819,18 @@ export async function generateAndSaveTodayPlan(
     buildCourseInputsForStudent(pool, studentId, nowMs),
   ]);
 
-  const checkin: PlannerCheckinInput = options.overrideCheckin ??
+  const baseCheckin: PlannerCheckinInput = options.overrideCheckin ??
     storedCheckin ?? {
       planDate: todayDate,
-      isSchoolDay: getDefaultIsSchoolDay(nowMs),
+      isSchoolDay: academicContext.effectiveHoliday.isHoliday ? false : getDefaultIsSchoolDay(nowMs),
       returnTime: settings.usualReturnTime,
       energy: 'ok',
       heavyDay: false,
     };
+
+  const checkin: PlannerCheckinInput = academicContext.effectiveHoliday.isHoliday
+    ? { ...baseCheckin, isSchoolDay: false, returnTime: null }
+    : baseCheckin;
 
   const generated = generateDailyStudyPlan({
     settings,
@@ -1051,7 +1157,7 @@ export async function getStudentPlannerView(
   nowMs: number = Date.now(),
 ): Promise<StudentPlannerViewDTO> {
   const todayDate = formatDoualaDateKey(nowMs);
-  const [settings, checkin, deadlines, plan, dismissalStats, adherence, { courseInputs, courseOptions }, weakTopicsRes] =
+  const [settings, checkin, deadlines, plan, dismissalStats, adherence, { courseInputs, courseOptions, academicContext }, weakTopicsRes] =
     await Promise.all([
       getPlannerSettings(pool, studentId),
       getPlannerCheckin(pool, studentId, todayDate),
@@ -1120,6 +1226,7 @@ export async function getStudentPlannerView(
     courses: courseOptions,
     adherence,
     weakTopics,
+    academicContext,
   };
 }
 

@@ -5,6 +5,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type pg from 'pg';
 import { createAuthMiddleware, requireSameOrigin } from './middleware/auth.js';
 import { LoginRateLimiter } from './modules/auth/rateLimit.js';
+import { createAcademicsRouter } from './routes/academics.routes.js';
 import { createAdminRouter } from './routes/admin.routes.js';
 import { createAiRouter } from './routes/ai.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
@@ -101,6 +102,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/planner', createPlannerRouter(options.pool, requireAuth, aiEnv));
+  app.use('/api/academics', createAcademicsRouter(options.pool, requireAuth, aiEnv));
   app.use('/api/league', createLeagueRouter(options.pool, requireAuth));
   app.use('/api/wrapped', createWrappedRouter(options.pool, requireAuth));
   app.use('/api/ai', createAiRouter(options.pool, options.storage, requireAuth, aiEnv));

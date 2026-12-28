@@ -957,6 +957,13 @@ export interface StudentPlannerViewDTO {
   courses: Array<{ courseCode: string; courseName: string; creditValue: number }>;
   adherence: PlannerAdherenceSummary;
   weakTopics?: Array<{ id: string; courseCode: string; topic: string; missCount: number }>;
+  academicContext?: {
+    department: string | null;
+    programLevel: string | null;
+    activeTermLabel: string | null;
+    effectiveHoliday: EffectiveHolidayState;
+    activeCourseFilterApplied: boolean;
+  };
 }
 
 export interface ParentPlannerViewDTO {
@@ -1247,5 +1254,193 @@ export interface QuizWeakTopicDTO {
   lastMissedAt: string;
   resolvedAt: string | null;
 }
+
+// Phase 12: Academics (Student Profile, Active Terms, Enrolled Courses, CA, Resits/Carry-Overs & AI Outlook)
+export type SemesterName = 'First Semester' | 'Second Semester';
+export type EnrollmentType = 'regular' | 'resit' | 'carry_over';
+export type HolidayModeOverride = 'auto' | 'on' | 'off';
+export type HolidayKind = 'sem1_to_sem2' | 'end_of_year';
+export type EarlyRiskLevel = 'low' | 'watch' | 'high';
+
+export interface EffectiveHolidayState {
+  isHoliday: boolean;
+  reason: 'active_term' | 'auto_date' | 'manual_on' | 'manual_off';
+  holidayKind: HolidayKind | null;
+  effectiveEndDate: string | null;
+  label: string;
+}
+
+export interface StudentAcademicProfileDTO {
+  studentId: string;
+  institution: string | null;
+  faculty: string | null;
+  department: string | null;
+  programLevel: string | null;
+  specialization: string | null;
+  academicGoals: string | null;
+  academicYear: string | null;
+  semester: SemesterName | null;
+  termStartDate: string | null;
+  termEndDate: string | null;
+  holidayModeOverride: HolidayModeOverride;
+  holidayKindOverride: HolidayKind | null;
+  setByRole: 'student' | 'admin';
+  updatedAt: string | null;
+  effectiveHoliday: EffectiveHolidayState;
+  todayDate: string;
+}
+
+export interface EnrolledCourseDTO {
+  id: string;
+  studentId: string;
+  academicYear: string;
+  semester: SemesterName;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  enrollmentType: EnrollmentType;
+  originSemesterLabel: string | null;
+  caMark: number | null;
+  caMaxMark: number;
+  caNotes: string | null;
+  caUpdatedAt: string | null;
+  source: 'manual' | 'pdf';
+  isUpcomingPreview: boolean;
+  riskLevel: EarlyRiskLevel;
+  riskReasons: string[];
+  updatedAt: string;
+}
+
+export interface CourseCaHistoryEntryDTO {
+  id: string;
+  enrolledCourseId: string;
+  previousCaMark: number | null;
+  newCaMark: number | null;
+  caMaxMark: number;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface ParsedRegistrationCourseDTO {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  enrollmentType: EnrollmentType;
+}
+
+export interface AttemptTimelineEntryDTO {
+  source: 'verified_result' | 'enrolled_course';
+  academicYear: string;
+  semester: string;
+  semesterLabel: string;
+  attemptType: EnrollmentType;
+  caMark: number | null;
+  caMaxMark: number | null;
+  examMark: number | null;
+  finalMark: number | null;
+  grade: string | null;
+  earnsCredit: boolean | null;
+  statusLabel: string;
+  recordedAt: string | null;
+}
+
+export interface CourseAttemptHistoryGroupDTO {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  kind: 'resit' | 'carry_over';
+  effectiveStatus: 'pending' | 'registered' | 'passed';
+  targetSemester: string | null;
+  note: string | null;
+  attemptCount: number;
+  latestGrade: string | null;
+  latestSemesterLabel: string;
+  isResolved: boolean;
+  attempts: AttemptTimelineEntryDTO[];
+}
+
+export interface ResultMatchRowDTO {
+  inputCourseCode: string;
+  normalizedCode: string;
+  matchStatus: 'matched' | 'ca_mismatch' | 'credit_mismatch' | 'both_mismatch' | 'unregistered';
+  enrolledCourseId: string | null;
+  enrolledCourseName: string | null;
+  enrolledCreditValue: number | null;
+  enrolledCaMark: number | null;
+  enrolledCaMaxMark: number | null;
+  enrollmentType: EnrollmentType | null;
+  suggestedCourseName: string | null;
+  suggestedCreditValue: number | null;
+  suggestedCaMark: number | null;
+  notes: string[];
+}
+
+export interface ResultAutoMatchSummaryDTO {
+  rows: ResultMatchRowDTO[];
+  matchedCount: number;
+  mismatchCount: number;
+  unregisteredCount: number;
+}
+
+export interface AcademicContextSourceItemDTO {
+  label: string;
+  count: number;
+  detail: string;
+}
+
+export interface AcademicOutlookPayload {
+  summary: string;
+  priorityRisks: Array<{
+    courseCode: string;
+    level: EarlyRiskLevel;
+    reason: string;
+    nextAction: string;
+  }>;
+  nextTermFoundations: Array<{
+    courseOrTopic: string;
+    whyImportant: string;
+    prepIdea: string;
+  }>;
+  actionSteps: string[];
+}
+
+export interface HolidayPrepPayload {
+  headline: string;
+  strategyNote: string;
+  suggestedCourses: Array<{
+    courseCodeOrName: string;
+    priority: 'high' | 'medium' | 'light';
+    why: string;
+  }>;
+  prepTopics: string[];
+}
+
+export interface ParentBriefPayload {
+  summary: string;
+  strengths: string[];
+  focusAreas: string[];
+  supportTips: string[];
+}
+
+export type AcademicOutlookScope =
+  | 'term_outlook'
+  | 'sem2_prep'
+  | 'end_of_year_review'
+  | 'parent_brief';
+
+export interface AcademicOutlookDTO<TPayload = unknown> {
+  scope: AcademicOutlookScope;
+  payload: TPayload;
+  sourcesSummary: AcademicContextSourceItemDTO[];
+  usedAi: boolean;
+  cached: boolean;
+  providerName: string | null;
+  providerType: string | null;
+  model: string | null;
+  usedFallback: boolean;
+  generatedAt: string;
+  notice: string | null;
+}
+
 
 

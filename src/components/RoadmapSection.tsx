@@ -8,14 +8,7 @@ interface RoadmapItem {
   roles: UserRole[];
 }
 
-const ROADMAP_ITEMS: RoadmapItem[] = [
-  {
-    title: 'Offline Sync Engine',
-    summary: 'IndexedDB local storage, pending change queues, automatic reconnect sync, and conflict checks.',
-    Icon: RefreshCw,
-    roles: ['admin', 'parent', 'student'],
-  },
-];
+const ROADMAP_ITEMS: RoadmapItem[] = [];
 
 interface RoadmapSectionProps {
   role: UserRole;

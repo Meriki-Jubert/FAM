@@ -3,6 +3,7 @@ import {
   CalendarClock,
   DatabaseBackup,
   FileText,
+  GraduationCap,
   HelpCircle,
   History,
   Home,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
+import { AcademicsPanel } from './components/academics/AcademicsPanel';
 import { AiProvidersPanel } from './components/admin/AiProvidersPanel';
 import { AuditLogPanel } from './components/admin/AuditLogPanel';
 import { BackupPanel } from './components/admin/BackupPanel';
@@ -51,6 +53,7 @@ import type { DashboardData, User } from './types';
 
 type AppTab =
   | 'home'
+  | 'academics'
   | 'results'
   | 'gpa'
   | 'focus'
@@ -213,6 +216,7 @@ export default function App() {
     user.role === 'admin'
       ? [
           { id: 'home', label: 'Overview', Icon: Home },
+          { id: 'academics', label: 'Academics', Icon: GraduationCap },
           { id: 'results', label: 'Results', Icon: FileText },
           { id: 'gpa', label: 'GPA', Icon: TrendingUp },
           { id: 'focus', label: 'Focus', Icon: Timer },
@@ -231,6 +235,7 @@ export default function App() {
       : user.role === 'parent'
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
+            { id: 'academics', label: 'Academics', Icon: GraduationCap },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
             { id: 'focus', label: 'Focus', Icon: Timer },
@@ -243,6 +248,7 @@ export default function App() {
           ]
         : [
             { id: 'home', label: 'Overview', Icon: Home },
+            { id: 'academics', label: 'Academics', Icon: GraduationCap },
             { id: 'results', label: 'Results', Icon: FileText },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
             { id: 'focus', label: 'Focus', Icon: Timer },
@@ -263,7 +269,7 @@ export default function App() {
             id: 'results',
             label: 'Study',
             Icon: FileText,
-            activeGroup: ['results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
+            activeGroup: ['academics', 'results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
           { id: 'audit', label: 'Audit', Icon: ScrollText, activeGroup: ['audit', 'backups'] },
@@ -272,14 +278,14 @@ export default function App() {
       : user.role === 'parent'
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
-            { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['results', 'gpa'] },
+            { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['academics', 'results', 'gpa'] },
             { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools'] },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
         : [
             { id: 'home', label: 'Overview', Icon: Home },
-            { id: 'results', label: 'Results', Icon: FileText },
+            { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['academics', 'results'] },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
             { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'quiz', 'wrapped', 'tools', 'ai'] },
             { id: 'account', label: 'Account', Icon: UserIcon },
@@ -726,6 +732,14 @@ export default function App() {
                 error={dashboardError}
                 onRetry={() => void loadDashboard()}
                 onNavigate={(tab) => setActiveTab(tab)}
+              />
+            )}
+
+            {activeTab === 'academics' && (
+              <AcademicsPanel
+                currentUser={user}
+                onOpenPlanner={() => setActiveTab('planner')}
+                onOpenAiTutor={() => setActiveTab('ai')}
               />
             )}
 

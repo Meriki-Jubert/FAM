@@ -1181,6 +1181,24 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
 
           {/* Today's Plan */}
           <section className="space-y-3">
+            {studentView.academicContext &&
+              (studentView.academicContext.effectiveHoliday.isHoliday ||
+                studentView.academicContext.activeCourseFilterApplied) && (
+                <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  {studentView.academicContext.effectiveHoliday.isHoliday ? (
+                    <span className="font-semibold text-amber-800 dark:text-amber-300">
+                      Holiday Plan active · {studentView.academicContext.effectiveHoliday.label}
+                    </span>
+                  ) : (
+                    <span>
+                      Focused on active term courses
+                      {studentView.academicContext.activeTermLabel
+                        ? ` (${studentView.academicContext.activeTermLabel})`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+              )}
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 Today&apos;s Plan

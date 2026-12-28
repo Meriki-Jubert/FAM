@@ -113,6 +113,11 @@ const ACTION_LABELS: Record<string, string> = {
   'planner.timetable_imported': 'Timetable exams saved',
   'quiz.generated': 'Practice quiz generated',
   'quiz.submitted': 'Practice quiz submitted',
+  'academics.profile_updated': 'Academic profile updated',
+  'academics.term_overridden': 'Active term updated (admin)',
+  'academics.courses_saved': 'Enrolled courses saved',
+  'academics.registration_pdf_read': 'Registration PDF read',
+  'academics.ca_updated': 'CA mark updated',
 };
 
 export function formatAuditAction(action: string): string {
@@ -185,6 +190,11 @@ export const AUDIT_ACTION_OPTIONS = [
   { value: 'ai.study_note_uploaded', label: 'Study note PDF uploaded' },
   { value: 'ai.tutor_reply', label: 'AI tutor answered' },
   { value: 'ai.parent_reply', label: 'AI parent companion answered' },
+  { value: 'academics.profile_updated', label: 'Academic profile updated' },
+  { value: 'academics.term_overridden', label: 'Active term updated (admin)' },
+  { value: 'academics.courses_saved', label: 'Enrolled courses saved' },
+  { value: 'academics.registration_pdf_read', label: 'Registration PDF read' },
+  { value: 'academics.ca_updated', label: 'CA mark updated' },
   ...RESULT_AUDIT_ACTION_OPTIONS.filter((opt) => opt.value !== 'all'),
 ];
 

@@ -1,0 +1,43 @@
+﻿ID,Prompt,Task,Status,Tested,Date done,Notes
+1.1,P1 Foundation,"Repo + Docker Compose (app, Postgres)",Done,TRUE,12/23/2026,
+1.2,P1 Foundation,HTTPS with local certificate,Done,TRUE,12/23/2026,
+1.3,P1 Foundation,"Login + logout, hashed passwords",Done,TRUE,12/23/2026,
+1.4,P1 Foundation,"Roles: admin, parent, student",Done,TRUE,12/23/2026,
+1.5,P1 Foundation,Admin creates accounts + resets passwords,Done,TRUE,12/23/2026,
+1.6,P1 Foundation,Opens on phone + iPhone with no warning,Done,TRUE,12/23/2026,
+2.1,P2 Results,Student uploads result PDF,Done,TRUE,12/23/2026,
+2.2,P2 Results,Student enters and verifies grades,Done,TRUE,12/23/2026,
+2.3,P2 Results,Parent views and downloads PDFs,Done,TRUE,12/23/2026,
+2.4,P2 Results,Audit log of uploads and grade edits,Done,TRUE,12/23/2026,
+3.1,P3 GPA,"Semester + cumulative GPA, grading scales",Done,TRUE,12/24/2026,
+3.2,P3 GPA,"Charts, weak courses, target GPA",Done,TRUE,12/24/2026,
+3.3,P3 GPA,Resit tracker,Done,TRUE,12/24/2026,
+4.1,P4 Timer,Focus timer per course,Done,TRUE,12/24/2026,
+4.2,P4 Timer,Still-there ping + auto-stop,Done,TRUE,12/24/2026,
+4.3,P4 Timer,Study hours reports + goals,Done,TRUE,12/24/2026,
+5.1,P5 League,XP + weekly leaderboards,Done,TRUE,12/24/2026,
+5.2,P5 League,Streaks + badges,Done,TRUE,12/24/2026,One more adjustment is i want night owl to be from 8pm - 2am the add early bird too which should be from 4am - 8am
+6.1,P6 Parent,Dad dashboard + comments,Done,TRUE,12/24/2026,
+6.2,P6 Parent,New result notifications,Done,TRUE,12/24/2026,
+6.3,P6 Parent,Scheduled backup off the server + restore test,Done,TRUE,12/24/2026,
+L.1,P9 Wrapped,Semester Wrapped,Done,TRUE,12/25/2026,
+L.2,P8 Planner,Adaptive study planner,Done,TRUE,12/25/2026,
+L.3,P10 AI,AI companions,Done,TRUE,12/25/2026,
+L.5,P7 Tools,Tool centre,Done,TRUE,12/25/2026,
+2.5,P2 Results,Auto-read grades from PDF,Done,TRUE,12/25/2026,"Fix later. Code stuck in title column, wrapped titles join wrong row, one row lost CV + CA. Manual entry still works. Also parents don't need to see  the auto read pdf extraction"
+A.1,A1 Android,"App setup: connect to Jelly, trust certificate, login",Done,TRUE,12/27/2026,Web offline mode dropped. Offline now handled by the Android app.
+A.2,A2 Android,"Results, GPA and parent dashboard",Done,TRUE,12/28/2026,
+A.3,A3 Android,Focus timer + phone notifications,Done,TRUE,12/28/2026,
+A.4,A4 Android,Offline mode: saved data + offline timer,To do,FALSE,,
+A.5,A5 Android,Sync when back on home Wi-Fi,To do,FALSE,,
+A.6,A6 Android,APK download from Jelly + install on family phones,To do,FALSE,,
+A.3a,A3a Android,"Planner, Quiz Room, AI Tutor",Doing,FALSE,,Missed in the first Android roadmap. Do before A.4.
+A.3b,A3b Android,League + Wrapped,To do,FALSE,,
+A.3c,A3c Android,Tool Centre,To do,FALSE,,
+12.1,P12 Academics,Current academic year + semester per student,To do,FALSE,,After the Android app
+12.2,P12 Academics,"Add courses at semester start, before results",To do,FALSE,,Users can upload the pdf of their registered courses for the semester.
+12.3,P12 Academics,"Post CA marks as they come; final results auto-match courses",To do,FALSE,,
+12.4,P12 Academics,"Resit + carry-over (either semester): new marks, GPA updates, parent sees history",To do,FALSE,,
+12.5,P12 Academics,Study plan uses only current courses + resits/carry-overs,To do,FALSE,,
+12.6,P12 Academics,"Holiday plan: after sem 1 prep sem 2 (AI); after sem 2 whole-year, focus on resits",To do,FALSE,,
+12.7,P12 Academics,Bring P12 changes into the Android app,To do,FALSE,,
