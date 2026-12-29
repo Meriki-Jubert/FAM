@@ -195,6 +195,54 @@ export interface ResultGrade {
   updatedAt: string;
 }
 
+export interface DuplicateCourseGroup {
+  normalizedCode: string;
+  rowNumbers: number[];
+}
+
+export interface MissingRowsWarning {
+  detected: boolean;
+  reason: string;
+  extractedRowCount: number;
+  savedRowCount: number;
+  missingDuplicateCodes: string[];
+  printedAttemptedCredits: number | null;
+  savedAttemptedCredits: number;
+}
+
+export type ResultKind = 'regular' | 'resit';
+
+export interface PreviousFailedAttemptRef {
+  resultId: string;
+  academicYear: string;
+  semester: string;
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  grade: string;
+  earnsCredit: boolean;
+}
+
+export interface ResitRowMatch {
+  rowIndex: number;
+  courseCode: string;
+  matched: boolean;
+  previousAttempt: PreviousFailedAttemptRef | null;
+  reason: string;
+}
+
+export interface ResitVerifyImpact {
+  retakePolicy: RetakePolicy;
+  gpaBefore: number | null;
+  gpaAfter: number | null;
+  gpaDelta: number | null;
+  clearedCourses: string[];
+  stillOpenCourses: string[];
+}
+
 export interface AcademicResultSummary {
   id: string;
   studentId: string;
@@ -203,8 +251,10 @@ export interface AcademicResultSummary {
   institution: string;
   academicYear: string;
   semester: string;
+  resultKind: ResultKind;
   status: ResultStatus;
   awaitingResults: boolean;
+  missingRowsWarning: MissingRowsWarning | null;
   verifiedAt: string | null;
   verifiedByUsername: string | null;
   deletedAt: string | null;
@@ -241,6 +291,10 @@ export interface AcademicResultDetail extends AcademicResultSummary {
   grades: ResultGrade[];
   documents: ResultDocument[];
   flags: ExtractionFlag[];
+  duplicateGroups: DuplicateCourseGroup[];
+  resitMatches: ResitRowMatch[];
+  extractedResitMatches: ResitRowMatch[];
+  unmatchedResitCodes: string[];
 }
 
 export type RetakePolicy = 'all_attempts' | 'latest_attempt';

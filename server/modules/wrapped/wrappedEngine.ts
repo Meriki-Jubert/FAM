@@ -1070,7 +1070,13 @@ export function matchWrappedSemesterStrict(
     for (const rep of reports) {
       const sorted = [...rep.semesters]
         .filter((s) => s.courses.length > 0 || s.gpa !== null)
-        .sort(compareAcademicTerms);
+        .sort((a, b) => {
+          const cmp = compareAcademicTerms(a, b);
+          if (cmp !== 0) return cmp;
+          const ka = (a as { resultKind?: string }).resultKind === 'resit' ? 1 : 0;
+          const kb = (b as { resultKind?: string }).resultKind === 'resit' ? 1 : 0;
+          return ka - kb;
+        });
       const idx = sorted.findIndex(
         (s) =>
           normalizeAcademicYearKey(s.academicYear) === targetYear &&

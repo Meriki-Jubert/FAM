@@ -8,6 +8,7 @@ import {
 } from '../server/modules/gpa/gpaEngine.js';
 import {
   courseCodeMatchKey,
+  detectPossibleMissingRows,
   isResultAwaitingResults,
   planExtractedGradeUpserts,
   planResultCaToEnrolledUpdates,
@@ -218,15 +219,71 @@ describe('Academics -> Results Sync & PDF Merge/Overwrite', () => {
       assert.equal(plan.ops[2].values.courseCode, 'ENG202');
     }
 
-    // Intra-batch duplicate must still be rejected
-    const dup = planExtractedGradeUpserts(existing, [
+    // Intra-batch duplicate requires explicit confirmation (never silently drops or merges)
+    const dupUnconfirmed = planExtractedGradeUpserts(existing, [
       { courseCode: 'CSC 201', courseName: 'Algorithms', creditValue: 4, caMark: 20, examMark: 40, mark: 60, grade: 'B' },
-      { courseCode: 'CSC201', courseName: 'Algorithms', creditValue: 4, caMark: 21, examMark: 41, mark: 62, grade: 'B' },
+      { courseCode: 'CSC201', courseName: 'Algorithms', creditValue: 4, caMark: 21, examMark: 0, mark: 21, grade: 'F' },
     ]);
-    assert.equal(dup.ok, false);
-    if (!dup.ok) {
-      assert.match(dup.error, /rows 1 and 2/i);
+    assert.equal(dupUnconfirmed.ok, false);
+    if (!dupUnconfirmed.ok) {
+      assert.equal(dupUnconfirmed.code, 'DUPLICATE_CONFIRMATION_REQUIRED');
+      assert.match(dupUnconfirmed.error, /listed twice on your slip/i);
+      assert.match(dupUnconfirmed.error, /rows 1, 2/i);
     }
+
+    // Once confirmed, 1st row updates existing row-1 and 2nd row is INSERTED as a separate printed row (never merged)
+    const dupConfirmed = planExtractedGradeUpserts(
+      existing,
+      [
+        { courseCode: 'CSC 201', courseName: 'Algorithms', creditValue: 4, caMark: 20, examMark: 40, mark: 60, grade: 'B' },
+        { courseCode: 'CSC201', courseName: 'Algorithms', creditValue: 4, caMark: 21, examMark: 0, mark: 21, grade: 'F' },
+      ],
+      { confirmDuplicates: true },
+    );
+    assert.equal(dupConfirmed.ok, true);
+    if (dupConfirmed.ok) {
+      assert.equal(dupConfirmed.ops.length, 2);
+      assert.equal(dupConfirmed.duplicateGroups.length, 1);
+      assert.equal(dupConfirmed.ops[0].kind, 'update');
+      if (dupConfirmed.ops[0].kind === 'update') {
+        assert.equal(dupConfirmed.ops[0].existingId, 'row-1');
+        assert.equal(dupConfirmed.ops[0].values.grade, 'B');
+      }
+      assert.equal(dupConfirmed.ops[1].kind, 'insert');
+      if (dupConfirmed.ops[1].kind === 'insert') {
+        assert.equal(dupConfirmed.ops[1].values.courseCode, 'CSC201');
+        assert.equal(dupConfirmed.ops[1].values.grade, 'F');
+      }
+    }
+
+    // Lost-row detection flags results where a repeated code or attempted credits went missing
+    const missing = detectPossibleMissingRows({
+      extractedRows: [
+        { courseCode: 'CSC201' },
+        { courseCode: 'CSC201' },
+        { courseCode: 'MTH201' },
+      ],
+      savedCourseCodes: ['CSC201', 'MTH201'],
+      printedAttemptedCredits: 35,
+      savedAttemptedCredits: 33,
+    });
+    assert.ok(missing?.detected);
+    assert.deepEqual(missing?.missingDuplicateCodes, ['CSC201']);
+    assert.match(missing?.reason ?? '', /CSC201/);
+    assert.match(missing?.reason ?? '', /35/);
+
+    // No warning when every printed row and credit matches
+    const complete = detectPossibleMissingRows({
+      extractedRows: [
+        { courseCode: 'CSC201' },
+        { courseCode: 'CSC201' },
+        { courseCode: 'MTH201' },
+      ],
+      savedCourseCodes: ['CSC201', 'CSC201', 'MTH201'],
+      printedAttemptedCredits: 35,
+      savedAttemptedCredits: 35,
+    });
+    assert.equal(complete, null);
   });
 
   it('plans inverse CA sync from Results back to Academics with safe max-mark bumping and backfill vs overwrite rules', () => {

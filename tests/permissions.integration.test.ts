@@ -1637,6 +1637,160 @@ if (!testDatabaseUrl) {
       assert.equal(pastToolLaunchJson.canPersist, false);
     });
 
+    it('keeps repeated course codes on an official slip with confirmation and matches GPA 2.50', async () => {
+      const adminLogin = await api('/api/auth/login', {
+        method: 'POST',
+        body: { username: 'admin', password: 'AdminPassword123!' },
+      });
+      const adminCookie = extractCookiePair(adminLogin.setCookie);
+
+      const createStu = await api('/api/admin/users', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: {
+          username: 'dupstudent',
+          displayName: 'Duplicate Test Student',
+          role: 'student',
+          password: 'DupStudentPass1!',
+          mustChangePassword: false,
+        },
+      });
+      assert.equal(createStu.status, 201);
+      const stuId = (createStu.json.user as { id: string }).id;
+
+      const scalesRes = await api('/api/admin/grading-scales', { cookie: adminCookie });
+      assert.equal(scalesRes.status, 200);
+      const ubScale = (scalesRes.json.scales as Array<{ id: string; name: string }>).find((s) =>
+        s.name.toLowerCase().includes('ub'),
+      );
+      assert.ok(ubScale, 'Expected seeded UB /4.0 scale');
+      assert.equal(
+        (
+          await api(`/api/admin/students/${stuId}/grading-scale`, {
+            method: 'PUT',
+            cookie: adminCookie,
+            body: { gradingScaleId: ubScale.id },
+          })
+        ).status,
+        200,
+      );
+
+      const stuCookie = extractCookiePair(
+        (
+          await api('/api/auth/login', {
+            method: 'POST',
+            body: { username: 'dupstudent', password: 'DupStudentPass1!' },
+          })
+        ).setCookie,
+      );
+
+      const form = new FormData();
+      form.append('institution', 'Example University');
+      form.append('academicYear', '2025/2026');
+      form.append('semester', 'First Semester');
+      form.append(
+        'pdf',
+        new Blob([makeMinimalValidPdf('Repeated Course Slip')], { type: 'application/pdf' }),
+        'repeated-slip.pdf',
+      );
+      const uploadRes = await api('/api/results', {
+        method: 'POST',
+        cookie: stuCookie,
+        formData: form,
+      });
+      assert.equal(uploadRes.status, 201);
+      const resultId = (uploadRes.json.result as { id: string }).id;
+
+      const rows = [
+        { courseCode: 'ENG101', courseName: 'Fake English', creditValue: 4, caMark: 20, examMark: 60, mark: 80, grade: 'A' },
+        { courseCode: 'MTH101', courseName: 'Fake Calculus', creditValue: 4, caMark: 20, examMark: 55, mark: 75, grade: 'B+' },
+        { courseCode: 'CSC101', courseName: 'Fake Computing', creditValue: 3, caMark: 20, examMark: 52, mark: 72, grade: 'B+' },
+        { courseCode: 'PHY101', courseName: 'Fake Physics', creditValue: 6, caMark: 20, examMark: 45, mark: 65, grade: 'B' },
+        { courseCode: 'CHM101', courseName: 'Fake Chemistry', creditValue: 6, caMark: 20, examMark: 38, mark: 58, grade: 'C+' },
+        { courseCode: 'BIO101', courseName: 'Fake Biology', creditValue: 4, caMark: 20, examMark: 32, mark: 52, grade: 'C' },
+        { courseCode: 'LAB102', courseName: 'Fake Lab', creditValue: 2, caMark: 20, examMark: 44, mark: 64, grade: 'B' },
+        { courseCode: 'LAB102', courseName: 'Fake Lab', creditValue: 2, caMark: 20, examMark: 0, mark: 20, grade: 'F' },
+        { courseCode: 'STA101', courseName: 'Fake Stats', creditValue: 4, caMark: 20, examMark: 10, mark: 30, grade: 'F' },
+      ];
+
+      // Without confirmation, batch import asks the student to confirm repeated rows
+      const unconfirmedImport = await api(`/api/results/${resultId}/grades/import`, {
+        method: 'POST',
+        cookie: stuCookie,
+        body: { rows },
+      });
+      assert.equal(unconfirmedImport.status, 409);
+      assert.equal(unconfirmedImport.json.code, 'DUPLICATE_CONFIRMATION_REQUIRED');
+
+      // With confirmation, every printed row is saved distinctly
+      const confirmedImport = await api(`/api/results/${resultId}/grades/import`, {
+        method: 'POST',
+        cookie: stuCookie,
+        body: { rows, confirmDuplicates: true },
+      });
+      assert.equal(confirmedImport.status, 200);
+      assert.equal(confirmedImport.json.insertedCount, 9);
+      const detail = confirmedImport.json.result as {
+        grades: Array<{ courseCode: string; grade: string }>;
+        duplicateGroups: Array<{ normalizedCode: string; rowNumbers: number[] }>;
+        recomputedGpa: number | null;
+      };
+      assert.equal(detail.grades.length, 9);
+      assert.equal(detail.duplicateGroups.length, 1);
+      assert.equal(detail.recomputedGpa, 2.5);
+
+      // Manual duplicate entry without confirmation is blocked with 409
+      const unconfirmedManual = await api(`/api/results/${resultId}/grades`, {
+        method: 'POST',
+        cookie: stuCookie,
+        body: {
+          courseCode: 'ENG101',
+          courseName: 'Fake English Repeat',
+          creditValue: 2,
+          caMark: 10,
+          examMark: 10,
+          mark: 20,
+          grade: 'F',
+        },
+      });
+      assert.equal(unconfirmedManual.status, 409);
+      assert.equal(unconfirmedManual.json.code, 'DUPLICATE_COURSE');
+
+      // Verifying repeated rows requires confirmation, then succeeds
+      const unconfirmedVerify = await api(`/api/results/${resultId}/verify`, {
+        method: 'POST',
+        cookie: stuCookie,
+      });
+      assert.equal(unconfirmedVerify.status, 409);
+      assert.equal(unconfirmedVerify.json.code, 'DUPLICATE_COURSE');
+
+      const confirmedVerify = await api(`/api/results/${resultId}/verify`, {
+        method: 'POST',
+        cookie: stuCookie,
+        body: { confirmDuplicates: true },
+      });
+      assert.equal(confirmedVerify.status, 200);
+      assert.equal((confirmedVerify.json.result as { status: string }).status, 'verified');
+
+      // GPA report matches printed slip (35 attempted, 29 earned, 87.5 points = 2.50)
+      const gpaRes = await api('/api/gpa', { cookie: stuCookie });
+      assert.equal(gpaRes.status, 200);
+      const reportObj = gpaRes.json.report as {
+        reports: Array<{
+          cumulativeCreditsAttempted: number;
+          cumulativeCreditsEarned: number;
+          totalGradePoints: number;
+          cumulativeGpa: number | null;
+        }>;
+      };
+      const reports = reportObj.reports ?? [];
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].cumulativeCreditsAttempted, 35);
+      assert.equal(reports[0].cumulativeCreditsEarned, 29);
+      assert.equal(reports[0].totalGradePoints, 87.5);
+      assert.equal(reports[0].cumulativeGpa, 2.5);
+    });
+
     it('rate limits repeated failed login attempts', async () => {
       for (let i = 0; i < 5; i += 1) {
         const res = await api('/api/auth/login', {

@@ -41,6 +41,12 @@ import {
   getCommentById,
   listCommentsForResult,
 } from '../modules/results/comments.service.js';
+import { getStudentGpaReport } from '../modules/gpa/gpa.service.js';
+import { summarizeResitVerifyImpact } from '../modules/gpa/gpaEngine.js';
+import {
+  formatUnmatchedResitError,
+  matchResitRowsToFailedAttempts,
+} from '../modules/results/resitMatching.js';
 import {
   addGradeEntry,
   createResultWithDocument,
@@ -49,6 +55,7 @@ import {
   findDuplicateActiveDocument,
   getDocumentForResult,
   getResultDetail,
+  getStudentEarlierFailedAttempts,
   listResultsForViewer,
   replaceResultDocument,
   saveExtractionResult,
@@ -72,6 +79,7 @@ const resultMetadataSchema = z.object({
   institution: z.string().trim().min(1, 'Institution is required.').max(160),
   academicYear: z.string().trim().min(1, 'Academic year is required.').max(32),
   semester: z.string().trim().min(1, 'Semester is required.').max(40),
+  resultKind: z.enum(['regular', 'resit']).default('regular'),
 });
 
 const optionalNullableNumber = z.preprocess(
@@ -91,6 +99,7 @@ const gradeInputSchema = z.object({
   examMark: optionalNullableNumber.optional(),
   mark: optionalNullableNumber,
   grade: z.string().trim().min(1, 'Grade is required.').max(16),
+  confirmDuplicate: z.boolean().optional(),
 });
 
 const summaryUpdateSchema = z.object({
@@ -367,15 +376,18 @@ export function createResultsRouter(
       const saved = await savePdfToStorage(storage, file.buffer);
 
       try {
-        // If courses for this semester were already synced from Academics with no PDF yet,
-        // attach this PDF directly onto that existing semester result so the student gets one
-        // unified record and can overwrite CA & Exam marks onto those existing courses.
-        const existingSynced = await findActiveResultByTerm(
-          pool,
-          studentId,
-          metaCheck.data.academicYear,
-          metaCheck.data.semester,
-        );
+        const isResitUpload = metaCheck.data.resultKind === 'resit';
+        // Regular uploads attach onto an existing synced Academics shell (no PDF yet).
+        // Resit uploads ALWAYS create a separate result slip so original attempts are never overwritten.
+        const existingSynced = isResitUpload
+          ? null
+          : await findActiveResultByTerm(
+              pool,
+              studentId,
+              metaCheck.data.academicYear,
+              metaCheck.data.semester,
+              { resultKind: 'regular' },
+            );
 
         let resultId: string;
         let documentId: string;
@@ -401,6 +413,7 @@ export function createResultsRouter(
             institution: metaCheck.data.institution,
             academicYear: metaCheck.data.academicYear,
             semester: metaCheck.data.semester,
+            resultKind: metaCheck.data.resultKind,
             gradingScaleId: assignedScale?.id ?? null,
             originalFilename: validation.sanitizedOriginalName,
             storedFilename: saved.storedFilename,
@@ -437,6 +450,7 @@ export function createResultsRouter(
             institution: metaCheck.data.institution,
             academicYear: metaCheck.data.academicYear,
             semester: metaCheck.data.semester,
+            resultKind: metaCheck.data.resultKind,
             filename: validation.sanitizedOriginalName,
             fileSizeBytes: validation.sizeBytes,
             sha256: validation.sha256,
@@ -1119,6 +1133,8 @@ export function createResultsRouter(
 
     const batchSchema = z.object({
       rows: z.array(gradeInputSchema).min(1, 'Select at least one row to import.').max(60),
+      confirmDuplicates: z.boolean().optional(),
+      confirmUnmatchedResits: z.boolean().optional(),
     });
     const parsed = batchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1155,11 +1171,31 @@ export function createResultsRouter(
       });
     }
 
-    const outcome = await upsertExtractedGradesBatch(pool, existing.id, validatedRows);
+    if (existing.resultKind === 'resit' && parsed.data.confirmUnmatchedResits !== true) {
+      const failedAttempts = await getStudentEarlierFailedAttempts(
+        pool,
+        existing.studentId,
+        existing.id,
+      );
+      const matchPlan = matchResitRowsToFailedAttempts(validatedRows, failedAttempts);
+      if (matchPlan.unmatchedRows.length > 0) {
+        res.status(409).json({
+          error: formatUnmatchedResitError(matchPlan.unmatchedRows),
+          code: 'UNMATCHED_RESIT_COURSES',
+          unmatchedResitRows: matchPlan.unmatchedRows,
+        });
+        return;
+      }
+    }
+
+    const outcome = await upsertExtractedGradesBatch(pool, existing.id, validatedRows, {
+      confirmDuplicates: parsed.data.confirmDuplicates === true,
+    });
     if (!outcome.ok) {
-      res.status(outcome.code === 'NOT_FOUND' ? 404 : 409).json({
+      res.status(outcome.code === 'NOT_FOUND' ? 404 : outcome.code === 'MISSING_CODE' ? 400 : 409).json({
         error: outcome.error,
         code: outcome.code,
+        ...(outcome.duplicateGroups ? { duplicateGroups: outcome.duplicateGroups } : {}),
       });
       return;
     }
@@ -1173,6 +1209,8 @@ export function createResultsRouter(
         resultId: existing.id,
         updatedCount: outcome.updatedCount,
         insertedCount: outcome.insertedCount,
+        duplicatesConfirmed: outcome.duplicatesConfirmed,
+        duplicateGroups: outcome.duplicateGroups,
         institution: existing.institution,
         academicYear: existing.academicYear,
         semester: existing.semester,
@@ -1247,15 +1285,20 @@ export function createResultsRouter(
       return;
     }
 
-    const added = await addGradeEntry(pool, existing.id, {
-      courseCode: parsed.data.courseCode,
-      courseName: parsed.data.courseName,
-      creditValue: parsed.data.creditValue,
-      caMark: parsed.data.caMark ?? null,
-      examMark: parsed.data.examMark ?? null,
-      mark: scaleCheck.mark,
-      grade: scaleCheck.grade,
-    });
+    const added = await addGradeEntry(
+      pool,
+      existing.id,
+      {
+        courseCode: parsed.data.courseCode,
+        courseName: parsed.data.courseName,
+        creditValue: parsed.data.creditValue,
+        caMark: parsed.data.caMark ?? null,
+        examMark: parsed.data.examMark ?? null,
+        mark: scaleCheck.mark,
+        grade: scaleCheck.grade,
+      },
+      { confirmDuplicate: parsed.data.confirmDuplicate === true },
+    );
     if (!added.ok) {
       res.status(409).json({ error: added.error, code: added.code });
       return;
@@ -1272,6 +1315,7 @@ export function createResultsRouter(
         institution: existing.institution,
         academicYear: existing.academicYear,
         semester: existing.semester,
+        duplicateConfirmed: added.duplicateConfirmed,
         newValues: {
           courseCode: added.grade.courseCode,
           courseName: added.grade.courseName,
@@ -1349,15 +1393,21 @@ export function createResultsRouter(
       return;
     }
 
-    const changed = await updateGradeEntry(pool, existing.id, gradeIdCheck.data, {
-      courseCode: parsed.data.courseCode,
-      courseName: parsed.data.courseName,
-      creditValue: parsed.data.creditValue,
-      caMark: parsed.data.caMark ?? null,
-      examMark: parsed.data.examMark ?? null,
-      mark: scaleCheck.mark,
-      grade: scaleCheck.grade,
-    });
+    const changed = await updateGradeEntry(
+      pool,
+      existing.id,
+      gradeIdCheck.data,
+      {
+        courseCode: parsed.data.courseCode,
+        courseName: parsed.data.courseName,
+        creditValue: parsed.data.creditValue,
+        caMark: parsed.data.caMark ?? null,
+        examMark: parsed.data.examMark ?? null,
+        mark: scaleCheck.mark,
+        grade: scaleCheck.grade,
+      },
+      { confirmDuplicate: parsed.data.confirmDuplicate === true },
+    );
     if (!changed.ok) {
       res.status(changed.code === 'NOT_FOUND' ? 404 : 409).json({
         error: changed.error,
@@ -1377,6 +1427,7 @@ export function createResultsRouter(
         institution: existing.institution,
         academicYear: existing.academicYear,
         semester: existing.semester,
+        duplicateConfirmed: changed.duplicateConfirmed,
         oldValues: {
           courseCode: changed.oldValues.courseCode,
           courseName: changed.oldValues.courseName,
@@ -1516,16 +1567,41 @@ export function createResultsRouter(
       return;
     }
 
-    const outcome = await verifyResult(pool, existing.id, req.auth!.user.id);
+    const confirmDuplicates = req.body?.confirmDuplicates === true;
+    const confirmUnmatchedResits = req.body?.confirmUnmatchedResits === true;
+    const isResit = existing.resultKind === 'resit';
+    const beforeReport = isResit ? await getStudentGpaReport(pool, existing.studentId) : null;
+
+    const outcome = await verifyResult(pool, existing.id, req.auth!.user.id, {
+      confirmDuplicates,
+      confirmUnmatchedResits,
+    });
     if (!outcome.ok) {
       const status =
-        outcome.code === 'NOT_FOUND' ? 404 : outcome.code === 'DUPLICATE_COURSE' ? 409 : 400;
+        outcome.code === 'NOT_FOUND'
+          ? 404
+          : outcome.code === 'DUPLICATE_COURSE' || outcome.code === 'UNMATCHED_RESIT_COURSES'
+            ? 409
+            : 400;
       res.status(status).json({
         error: outcome.error,
         code: outcome.code,
+        ...(outcome.duplicateGroups ? { duplicateGroups: outcome.duplicateGroups } : {}),
+        ...(outcome.unmatchedResitRows ? { unmatchedResitRows: outcome.unmatchedResitRows } : {}),
       });
       return;
     }
+
+    const afterReport = isResit ? await getStudentGpaReport(pool, existing.studentId) : null;
+    const resitImpact =
+      isResit && afterReport
+        ? summarizeResitVerifyImpact(
+            beforeReport?.reports[0] ?? null,
+            afterReport.reports[0] ?? null,
+            afterReport.retakePolicy,
+            existing.grades.map((g) => g.courseCode),
+          )
+        : null;
 
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
@@ -1537,7 +1613,12 @@ export function createResultsRouter(
         institution: existing.institution,
         academicYear: existing.academicYear,
         semester: existing.semester,
+        resultKind: existing.resultKind,
         gradeCount: outcome.gradeCount,
+        duplicatesConfirmed: outcome.duplicatesConfirmed,
+        duplicateGroups: outcome.duplicateGroups,
+        unmatchedResitsConfirmed: outcome.unmatchedResitsConfirmed,
+        ...(resitImpact ? { resitImpact } : {}),
       },
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
@@ -1556,7 +1637,10 @@ export function createResultsRouter(
       console.error('Verify notification error:', err instanceof Error ? err.message : String(err));
     });
 
-    res.status(200).json({ result: updated });
+    res.status(200).json({
+      result: updated,
+      ...(resitImpact ? { resitImpact } : {}),
+    });
   }));
 
   // List comments on a result (admin, owning student, or linked parent only)

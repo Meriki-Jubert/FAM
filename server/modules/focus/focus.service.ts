@@ -469,7 +469,15 @@ export async function listFocusCoursesForStudent(
        LEFT JOIN student_grading_scales sgs ON sgs.student_id = r.student_id
        LEFT JOIN grading_scales assigned_g ON assigned_g.id = sgs.grading_scale_id
        WHERE r.student_id = $1 AND r.deleted_at IS NULL
-       ORDER BY r.created_at ASC, g.created_at ASC`,
+       ORDER BY r.academic_year ASC,
+                CASE
+                  WHEN LOWER(r.semester) ~ '(first|1|i|one)' THEN 1
+                  WHEN LOWER(r.semester) ~ '(second|2|ii|two)' THEN 2
+                  ELSE 3
+                END ASC,
+                CASE WHEN r.result_kind = 'resit' THEN 1 ELSE 0 END ASC,
+                r.created_at ASC,
+                g.created_at ASC`,
       [studentId],
     ),
     pool.query<{

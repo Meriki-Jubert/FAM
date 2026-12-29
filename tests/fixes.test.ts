@@ -390,8 +390,10 @@ describe('Fix 3: Duplicate course codes per semester result', () => {
       normalizedCode: 'CSC201',
       rowNumbers: [1, 3],
     });
-    assert.ok(dups.rowMessages.get(2)?.includes('row 1'));
-    assert.ok(formatDuplicateVerifyError(dups.groups).includes('CSC201 (rows 1, 3)'));
+    assert.ok(dups.rowMessages.get(2)?.includes('listed twice on your slip'));
+    assert.ok(dups.rowMessages.get(2)?.includes('rows 1, 3'));
+    assert.ok(formatDuplicateVerifyError(dups.groups).includes('listed twice on your slip'));
+    assert.ok(formatDuplicateVerifyError(dups.groups).includes('rows 1, 3'));
 
     // Conflict check for add & edit
     const addConflict = findConflictingCourseRow(rows.slice(0, 2), '  csc201 ');

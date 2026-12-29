@@ -587,4 +587,80 @@ describe('Phase 3 GPA engine maths and rules', () => {
     assert.equal(itemLatest.cumulativeGpaAfterLatest, 3.5);
     assert.equal(itemLatest.gpaDelta, 2);
   });
+
+  it('counts repeated course codes on the same official slip in both credits and GPA (35 attempted, 29 earned, 87.5 points = 2.50)', () => {
+    // Breakdown (FAKE data):
+    // - ENG101 (4 cr, A = 4.0)  -> 16.0 pts, 4 earned
+    // - MTH101 (4 cr, B+ = 3.5) -> 14.0 pts, 4 earned
+    // - CSC101 (3 cr, B+ = 3.5) -> 10.5 pts, 3 earned
+    // - PHY101 (6 cr, B = 3.0)  -> 18.0 pts, 6 earned
+    // - CHM101 (6 cr, C+ = 2.5) -> 15.0 pts, 6 earned
+    // - BIO101 (4 cr, C = 2.0)  ->  8.0 pts, 4 earned
+    // - LAB102 (2 cr, B = 3.0)  ->  6.0 pts, 2 earned  (printed row 1)
+    // - LAB102 (2 cr, F = 0.0)  ->  0.0 pts, 0 earned  (printed row 2, exam 0)
+    // - STA101 (4 cr, F = 0.0)  ->  0.0 pts, 0 earned
+    // Totals: attempted = 35, earned = 29, points = 87.5, GPA = 87.5 / 35 = 2.50
+    const mk = (
+      courseCode: string,
+      creditValue: number,
+      grade: string,
+      examMark: number,
+      idx: number,
+    ) => ({
+      resultId: 'slip-dup-1',
+      institution: 'Example University',
+      academicYear: '2025/2026',
+      semester: 'First Semester',
+      verifiedAt: '2026-02-10T10:00:00.000Z',
+      createdAt: `2026-02-10T09:00:0${idx}.000Z`,
+      courseCode,
+      courseName: `Fake ${courseCode}`,
+      creditValue,
+      caMark: 20,
+      examMark,
+      mark: 20 + examMark,
+      grade,
+    });
+
+    const sem = makeSemester({
+      resultId: 'slip-dup-1',
+      academicYear: '2025/2026',
+      semester: 'First Semester',
+      printedAttemptedCredits: 35,
+      printedCreditsEarned: 29,
+      printedGpa: 2.5,
+      printedGpaText: '2.50',
+      grades: [
+        mk('ENG101', 4, 'A', 60, 0),
+        mk('MTH101', 4, 'B+', 55, 1),
+        mk('CSC101', 3, 'B+', 52, 2),
+        mk('PHY101', 6, 'B', 45, 3),
+        mk('CHM101', 6, 'C+', 38, 4),
+        mk('BIO101', 4, 'C', 32, 5),
+        mk('LAB102', 2, 'B', 44, 6),
+        mk('LAB102', 2, 'F', 0, 7),
+        mk('STA101', 4, 'F', 10, 8),
+      ],
+    });
+
+    for (const policy of ['all_attempts', 'latest_attempt'] as const) {
+      const report = buildScaleGpaReport({
+        scale: UB_SCALE,
+        semesters: [sem],
+        retakePolicy: policy,
+        weakCourseThreshold: 50,
+      });
+
+      assert.equal(report.semesters[0].creditsAttempted, 35, `semester attempted (${policy})`);
+      assert.equal(report.semesters[0].creditsEarned, 29, `semester earned (${policy})`);
+      assert.equal(report.semesters[0].totalGradePoints, 87.5, `semester points (${policy})`);
+      assert.equal(report.semesters[0].gpa, 2.5, `semester gpa (${policy})`);
+
+      assert.equal(report.cumulativeCreditsAttempted, 35, `cumulative attempted (${policy})`);
+      assert.equal(report.cumulativeCreditsEarned, 29, `cumulative earned (${policy})`);
+      assert.equal(report.totalGradePoints, 87.5, `cumulative points (${policy})`);
+      assert.equal(report.cumulativeGpa, 2.5, `cumulative gpa (${policy})`);
+      assert.equal(report.warnings.length, 0, `expected zero printed/calc mismatch (${policy})`);
+    }
+  });
 });

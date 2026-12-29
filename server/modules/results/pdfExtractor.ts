@@ -1,3 +1,4 @@
+import { findDuplicateCourseRows } from './duplicateCourses.js';
 import {
   computeGpaMismatchFlag,
   computeGradeFlags,
@@ -709,6 +710,17 @@ export function buildExtractionSummary(input: {
     gpaCalc.gpa,
   );
   if (gpaFlag) topFlags.push(gpaFlag);
+
+  const dupInfo = findDuplicateCourseRows(input.rows);
+  for (const g of dupInfo.groups) {
+    const phrase = g.rowNumbers.length === 2 ? 'listed twice on your slip' : `listed ${g.rowNumbers.length} times on your slip`;
+    topFlags.push({
+      code: 'DUPLICATE_COURSE',
+      severity: 'warning',
+      field: 'courseCode',
+      message: `${g.normalizedCode} is ${phrase} (rows ${g.rowNumbers.join(', ')}). Confirm to keep every printed row.`,
+    });
+  }
 
   const rowFlagCount = input.rows.reduce((sum, r) => sum + r.flags.length, 0);
   const status: ExtractionStatus = input.rows.length > 0 || input.extractedCharCount >= 25 ? 'extracted' : 'scanned';

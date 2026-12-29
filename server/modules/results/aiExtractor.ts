@@ -90,7 +90,7 @@ export async function extractResultWithGemini(
     model: 'gemini-helium',
     store: false,
     system_instruction:
-      'Extract academic transcript fields verbatim from the PDF. Never compute, fix, or invent missing values. Return exact printed GPA text (preserving trailing decimals), exact attempted/earned credits, and every course row including CA, exam, final mark, and grade as printed. Merge wrapped multi-line course titles into courseName. Return null for any field not present in the document.',
+      'Extract academic transcript fields verbatim from the PDF. Never compute, fix, or invent missing values. Return exact printed GPA text (preserving trailing decimals), exact attempted/earned credits, and every course row including CA, exam, final mark, and grade as printed. If the same course code appears more than once on the transcript (for example two rows with different grades such as B and F), extract EVERY printed row separately — NEVER merge, deduplicate, or drop repeated course codes. Merge wrapped multi-line course titles into courseName. Return null for any field not present in the document.',
     input: [
       {
         type: 'document',

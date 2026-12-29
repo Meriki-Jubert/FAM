@@ -74,6 +74,7 @@ export async function getStudentGpaReport(
       printed_gpa_text: string | null;
       credits_earned: string | null;
       attempted_credits: string | null;
+      result_kind: 'regular' | 'resit' | null;
       scale_id: string | null;
       scale_name: string | null;
       scale_type: 'numeric' | 'letter' | null;
@@ -93,6 +94,7 @@ export async function getStudentGpaReport(
          r.printed_gpa_text,
          r.credits_earned,
          r.attempted_credits,
+         r.result_kind,
          COALESCE(assigned_g.id, snap_g.id) AS scale_id,
          COALESCE(assigned_g.name, snap_g.name) AS scale_name,
          COALESCE(assigned_g.scale_type, snap_g.scale_type) AS scale_type,
@@ -266,6 +268,7 @@ export async function getStudentGpaReport(
       printedGpaText: r.printed_gpa_text,
       printedCreditsEarned: r.credits_earned !== null ? Number(r.credits_earned) : null,
       printedAttemptedCredits: r.attempted_credits !== null ? Number(r.attempted_credits) : null,
+      resultKind: r.result_kind === 'resit' ? 'resit' : 'regular',
       grades: gradesByResult.get(r.id) ?? [],
     });
   }
@@ -502,7 +505,10 @@ export async function recordResitResult(
     savedStoredFilename = savedFile.storedFilename;
   }
 
-  const existingTermResult = await findActiveResultByTerm(pool, input.studentId, normYear, semester);
+  const targetResultKind: 'regular' | 'resit' = input.attemptType === 'resit' ? 'resit' : 'regular';
+  const existingTermResult = await findActiveResultByTerm(pool, input.studentId, normYear, semester, {
+    resultKind: targetResultKind,
+  });
 
   let resultId = existingTermResult?.id ?? '';
   let wasVerifiedExisting = false;
@@ -656,8 +662,8 @@ export async function recordResitResult(
       resultId = crypto.randomUUID();
       await client.query(
         `INSERT INTO academic_results
-           (id, student_id, institution, academic_year, semester, grading_scale_id, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'unverified')`,
+           (id, student_id, institution, academic_year, semester, grading_scale_id, result_kind, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'unverified')`,
         [
           resultId,
           input.studentId,
@@ -665,6 +671,7 @@ export async function recordResitResult(
           normYear,
           semester,
           scale?.id ?? null,
+          targetResultKind,
         ],
       );
 
@@ -751,7 +758,9 @@ export async function recordResitResult(
 
   let verified = false;
   if (verifyNow) {
-    const verifyOutcome = await verifyResult(pool, resultId, input.actorUserId);
+    const verifyOutcome = await verifyResult(pool, resultId, input.actorUserId, {
+      confirmUnmatchedResits: true,
+    });
     if (!verifyOutcome.ok) {
       return {
         ok: false,

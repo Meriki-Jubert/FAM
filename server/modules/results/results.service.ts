@@ -3,13 +3,16 @@ import type pg from 'pg';
 import type { PublicUser } from '../../types.js';
 import {
   courseCodeMatchKey,
+  detectPossibleMissingRows,
   findConflictingCourseRow,
   findDuplicateCourseRows,
   formatDuplicateVerifyError,
   isResultAwaitingResults,
   planExtractedGradeUpserts,
   planResultCaToEnrolledUpdates,
+  type DuplicateCourseGroup,
   type IncomingGradeForMerge,
+  type MissingRowsWarning,
   type ResultCaSyncInput,
 } from './duplicateCourses.js';
 import {
@@ -19,6 +22,18 @@ import {
   recomputeWeightedGpa,
   type ExtractionFlag,
 } from './flags.js';
+import {
+  formatUnmatchedResitError,
+  matchResitRowsToFailedAttempts,
+  type PreviousFailedAttemptRef,
+  type ResitRowMatch,
+} from './resitMatching.js';
+import {
+  doesGradeEarnCredit,
+  normalizeEarnsCreditMap,
+  resolveGradePoint,
+  type GpaScaleConfig,
+} from '../gpa/gpaEngine.js';
 import type { GradingScaleType } from './gradingScales.service.js';
 import type { ExtractionSource, PdfExtractionResult } from './pdfExtractor.js';
 import {
@@ -27,6 +42,7 @@ import {
 } from '../wrapped/wrappedEngine.js';
 
 export type ResultStatus = 'unverified' | 'verified';
+export type ResultKind = 'regular' | 'resit';
 export type StoredExtractionStatus = 'none' | 'extracted' | 'scanned' | 'failed';
 
 export interface ResultDocumentRecord {
@@ -71,6 +87,7 @@ export interface AcademicResultSummary {
   institution: string;
   academicYear: string;
   semester: string;
+  resultKind: ResultKind;
   status: ResultStatus;
   verifiedAt: string | null;
   verifiedByUsername: string | null;
@@ -92,6 +109,7 @@ export interface AcademicResultSummary {
   extractionSummary: PdfExtractionResult | null;
   gradeCount: number;
   awaitingResults: boolean;
+  missingRowsWarning: MissingRowsWarning | null;
   currentDocument: {
     id: string;
     originalFilename: string;
@@ -109,6 +127,10 @@ export interface AcademicResultDetail extends AcademicResultSummary {
   grades: ResultGradeRecord[];
   documents: ResultDocumentRecord[];
   flags: ExtractionFlag[];
+  duplicateGroups: DuplicateCourseGroup[];
+  resitMatches: ResitRowMatch[];
+  extractedResitMatches: ResitRowMatch[];
+  unmatchedResitCodes: string[];
 }
 
 export async function findDuplicateActiveDocument(
@@ -167,6 +189,7 @@ export async function createResultWithDocument(
     institution: string;
     academicYear: string;
     semester: string;
+    resultKind?: ResultKind;
     gradingScaleId: string | null;
     originalFilename: string;
     storedFilename: string;
@@ -176,13 +199,14 @@ export async function createResultWithDocument(
 ): Promise<{ resultId: string; documentId: string }> {
   const resultId = crypto.randomUUID();
   const documentId = crypto.randomUUID();
+  const resultKind: ResultKind = input.resultKind === 'resit' ? 'resit' : 'regular';
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(
       `INSERT INTO academic_results
-         (id, student_id, institution, academic_year, semester, grading_scale_id, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'unverified')`,
+         (id, student_id, institution, academic_year, semester, grading_scale_id, result_kind, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'unverified')`,
       [
         resultId,
         input.studentId,
@@ -190,6 +214,7 @@ export async function createResultWithDocument(
         input.academicYear.trim(),
         input.semester.trim(),
         input.gradingScaleId,
+        resultKind,
       ],
     );
     await client.query(
@@ -404,6 +429,7 @@ interface ResultSummaryRow {
   institution: string;
   academic_year: string;
   semester: string;
+  result_kind: ResultKind | null;
   status: ResultStatus;
   verified_at: Date | null;
   verified_by_username: string | null;
@@ -422,6 +448,8 @@ interface ResultSummaryRow {
   extraction_source: ExtractionSource | null;
   extraction_summary: PdfExtractionResult | null;
   grade_count: string;
+  saved_credits_sum: string;
+  saved_course_codes: string[] | null;
   has_recorded_marks: boolean;
   doc_id: string | null;
   doc_original_filename: string | null;
@@ -436,6 +464,9 @@ interface ResultSummaryRow {
 
 function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
   const printedGpa = row.printed_gpa !== null ? Number(row.printed_gpa) : null;
+  const attemptedCredits = row.attempted_credits !== null ? Number(row.attempted_credits) : null;
+  const savedCourseCodes = Array.isArray(row.saved_course_codes) ? row.saved_course_codes : [];
+  const savedAttemptedCredits = Number(row.saved_credits_sum ?? '0') || 0;
   return {
     id: row.id,
     studentId: row.student_id,
@@ -444,6 +475,7 @@ function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
     institution: row.institution,
     academicYear: row.academic_year,
     semester: row.semester,
+    resultKind: row.result_kind === 'resit' ? 'resit' : 'regular',
     status: row.status,
     verifiedAt: row.verified_at ? row.verified_at.toISOString() : null,
     verifiedByUsername: row.verified_by_username,
@@ -456,7 +488,7 @@ function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
       ? row.grading_scale_letter_grades
       : [],
     gradingScaleGradePoints: normalizeGradePointMap(row.grading_scale_grade_points),
-    attemptedCredits: row.attempted_credits !== null ? Number(row.attempted_credits) : null,
+    attemptedCredits,
     creditsEarned: row.credits_earned !== null ? Number(row.credits_earned) : null,
     printedGpa,
     printedGpaText: row.printed_gpa_text ?? (printedGpa !== null ? printedGpa.toFixed(2) : null),
@@ -472,6 +504,12 @@ function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
       hasDocument: row.doc_id !== null,
       hasRecordedMarks: Boolean(row.has_recorded_marks),
       printedGpa,
+    }),
+    missingRowsWarning: detectPossibleMissingRows({
+      extractedRows: row.extraction_summary?.rows,
+      savedCourseCodes,
+      printedAttemptedCredits: attemptedCredits,
+      savedAttemptedCredits,
     }),
     currentDocument: row.doc_id
       ? {
@@ -498,6 +536,7 @@ const SUMMARY_SELECT = `
     r.institution,
     r.academic_year,
     r.semester,
+    r.result_kind,
     r.status,
     r.verified_at,
     vb.username AS verified_by_username,
@@ -516,6 +555,8 @@ const SUMMARY_SELECT = `
     r.extraction_source,
     r.extraction_summary,
     (SELECT COUNT(*)::text FROM result_grades rg WHERE rg.result_id = r.id) AS grade_count,
+    COALESCE((SELECT SUM(rg.credit_value)::text FROM result_grades rg WHERE rg.result_id = r.id), '0') AS saved_credits_sum,
+    COALESCE((SELECT ARRAY_AGG(rg.course_code ORDER BY rg.sort_order ASC, rg.created_at ASC) FROM result_grades rg WHERE rg.result_id = r.id), ARRAY[]::text[]) AS saved_course_codes,
     EXISTS (
       SELECT 1 FROM result_grades rg
       WHERE rg.result_id = r.id
@@ -703,12 +744,12 @@ export async function getResultDetail(
     };
   });
 
-  // Non-destructively flag duplicate course codes already present in stored rows
+  // Non-destructively flag repeated course codes already present in stored rows as warnings
   const duplicateInfo = findDuplicateCourseRows(grades);
   duplicateInfo.rowMessages.forEach((message, idx) => {
     grades[idx].flags.push({
       code: 'DUPLICATE_COURSE',
-      severity: 'error',
+      severity: 'warning',
       field: 'courseCode',
       message,
     });
@@ -738,11 +779,33 @@ export async function getResultDetail(
     }
   }
 
+  let resitMatches: ResitRowMatch[] = [];
+  let extractedResitMatches: ResitRowMatch[] = [];
+  let unmatchedResitCodes: string[] = [];
+  if (summary.resultKind === 'resit') {
+    const failedAttempts = await getStudentEarlierFailedAttempts(
+      pool,
+      summary.studentId,
+      summary.id,
+    );
+    const savedPlan = matchResitRowsToFailedAttempts(grades, failedAttempts);
+    resitMatches = savedPlan.matches;
+    unmatchedResitCodes = savedPlan.unmatchedCodes;
+    const extRows = summary.extractionSummary?.rows ?? [];
+    if (extRows.length > 0) {
+      extractedResitMatches = matchResitRowsToFailedAttempts(extRows, failedAttempts).matches;
+    }
+  }
+
   return {
     ...summary,
     recomputedGpa: liveRecomputedGpa,
     gpaMismatchFlag,
     flags: resultFlags,
+    duplicateGroups: duplicateInfo.groups,
+    resitMatches,
+    extractedResitMatches,
+    unmatchedResitCodes,
     grades,
     documents: docsRes.rows.map((d) => ({
       id: d.id,
@@ -762,6 +825,111 @@ export async function getResultDetail(
       uploadedAt: d.uploaded_at.toISOString(),
     })),
   };
+}
+
+export async function getStudentEarlierFailedAttempts(
+  pool: pg.Pool,
+  studentId: string,
+  excludeResultId?: string,
+): Promise<PreviousFailedAttemptRef[]> {
+  const params: unknown[] = [studentId];
+  let excludeSql = '';
+  if (excludeResultId) {
+    params.push(excludeResultId);
+    excludeSql = `AND r.id <> $2`;
+  }
+  const res = await pool.query<{
+    result_id: string;
+    academic_year: string;
+    semester: string;
+    course_code: string;
+    course_name: string;
+    credit_value: string;
+    ca_mark: string | null;
+    exam_mark: string | null;
+    mark: string | null;
+    grade: string;
+    scale_id: string | null;
+    scale_name: string | null;
+    scale_type: 'numeric' | 'letter' | null;
+    scale_max_score: string | null;
+    scale_letter_grades: string[] | null;
+    scale_grade_points: Record<string, unknown> | null;
+    scale_grade_earns_credit: Record<string, unknown> | null;
+  }>(
+    `SELECT
+       r.id AS result_id,
+       r.academic_year,
+       r.semester,
+       g.course_code,
+       g.course_name,
+       g.credit_value,
+       g.ca_mark,
+       g.exam_mark,
+       g.mark,
+       g.grade,
+       COALESCE(assigned_g.id, snap_g.id) AS scale_id,
+       COALESCE(assigned_g.name, snap_g.name) AS scale_name,
+       COALESCE(assigned_g.scale_type, snap_g.scale_type) AS scale_type,
+       COALESCE(assigned_g.max_score, snap_g.max_score) AS scale_max_score,
+       COALESCE(assigned_g.letter_grades, snap_g.letter_grades) AS scale_letter_grades,
+       COALESCE(assigned_g.grade_points, snap_g.grade_points) AS scale_grade_points,
+       COALESCE(assigned_g.grade_earns_credit, snap_g.grade_earns_credit) AS scale_grade_earns_credit
+     FROM academic_results r
+     INNER JOIN result_grades g ON g.result_id = r.id
+     LEFT JOIN grading_scales snap_g ON snap_g.id = r.grading_scale_id
+     LEFT JOIN student_grading_scales sgs ON sgs.student_id = r.student_id
+     LEFT JOIN grading_scales assigned_g ON assigned_g.id = sgs.grading_scale_id
+     WHERE r.student_id = $1
+       AND r.deleted_at IS NULL
+       AND r.status = 'verified'
+       ${excludeSql}
+     ORDER BY r.academic_year ASC,
+              CASE
+                WHEN LOWER(r.semester) ~ '(first|1|i|one)' THEN 1
+                WHEN LOWER(r.semester) ~ '(second|2|ii|two)' THEN 2
+                ELSE 3
+              END ASC,
+              CASE WHEN r.result_kind = 'resit' THEN 1 ELSE 0 END ASC,
+              r.created_at ASC,
+              g.sort_order ASC,
+              g.created_at ASC`,
+    params,
+  );
+
+  const failed: PreviousFailedAttemptRef[] = [];
+  for (const row of res.rows) {
+    const cleanGrade = row.grade.trim().toUpperCase();
+    const mark = row.mark !== null ? Number(row.mark) : null;
+    if (cleanGrade === '' && row.exam_mark === null && mark === null) continue;
+    const scaleCfg: GpaScaleConfig = {
+      id: row.scale_id,
+      name: row.scale_name ?? 'Scale',
+      scaleType: row.scale_type ?? 'letter',
+      maxScore: row.scale_max_score !== null ? Number(row.scale_max_score) : null,
+      letterGrades: Array.isArray(row.scale_letter_grades) ? row.scale_letter_grades : [],
+      gradePoints: normalizeGradePointMap(row.scale_grade_points),
+      gradeEarnsCredit: normalizeEarnsCreditMap(row.scale_grade_earns_credit),
+    };
+    const gp = resolveGradePoint({ grade: cleanGrade, mark }, scaleCfg);
+    const earnsCredit = doesGradeEarnCredit({ grade: cleanGrade, mark }, scaleCfg, gp);
+    if (!earnsCredit) {
+      failed.push({
+        resultId: row.result_id,
+        academicYear: row.academic_year,
+        semester: row.semester,
+        courseCode: row.course_code.trim().toUpperCase(),
+        courseName: row.course_name,
+        creditValue: Number(row.credit_value),
+        caMark: row.ca_mark !== null ? Number(row.ca_mark) : null,
+        examMark: row.exam_mark !== null ? Number(row.exam_mark) : null,
+        mark,
+        grade: cleanGrade,
+        earnsCredit: false,
+      });
+    }
+  }
+  return failed;
 }
 
 export async function saveExtractionResult(
@@ -1035,14 +1203,16 @@ export async function addGradeEntry(
     mark: number | null;
     grade: string;
   },
+  options?: { confirmDuplicate?: boolean },
 ): Promise<
-  | { ok: true; grade: ResultGradeRecord; wasVerified: boolean }
+  | { ok: true; grade: ResultGradeRecord; wasVerified: boolean; duplicateConfirmed: boolean }
   | { ok: false; code: 'DUPLICATE_COURSE'; error: string }
 > {
   const id = crypto.randomUUID();
   const normalizedCode = input.courseCode.trim().toUpperCase();
   let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
   let mappedGrade: ResultGradeRecord | null = null;
+  let duplicateConfirmed = false;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1070,14 +1240,15 @@ export async function addGradeEntry(
       existingCodesRes.rows.map((r) => ({ id: r.id, courseCode: r.course_code })),
       normalizedCode,
     );
-    if (conflict) {
+    if (conflict && !options?.confirmDuplicate) {
       await client.query('ROLLBACK');
       return {
         ok: false,
         code: 'DUPLICATE_COURSE',
-        error: `Duplicate course code ${conflict.normalizedCode}: already entered on row ${conflict.rowNumber}.`,
+        error: `${conflict.normalizedCode} is listed twice on your slip (already entered on row ${conflict.rowNumber}). Confirm to keep both rows.`,
       };
     }
+    duplicateConfirmed = Boolean(conflict && options?.confirmDuplicate);
 
     const orderRes = await client.query<{ next_order: number }>(
       'SELECT COALESCE(MAX(sort_order), -1)::int + 1 AS next_order FROM result_grades WHERE result_id = $1',
@@ -1148,6 +1319,7 @@ export async function addGradeEntry(
   return {
     ok: true,
     wasVerified: resultMeta?.status === 'verified',
+    duplicateConfirmed,
     grade: mappedGrade!,
   };
 }
@@ -1165,12 +1337,14 @@ export async function updateGradeEntry(
     mark: number | null;
     grade: string;
   },
+  options?: { confirmDuplicate?: boolean },
 ): Promise<
   | {
       ok: true;
       oldValues: ResultGradeRecord;
       newValues: ResultGradeRecord;
       wasVerified: boolean;
+      duplicateConfirmed: boolean;
     }
   | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
 > {
@@ -1178,6 +1352,7 @@ export async function updateGradeEntry(
   let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
   let oldMapped: ResultGradeRecord | null = null;
   let newMapped: ResultGradeRecord | null = null;
+  let duplicateConfirmed = false;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1236,14 +1411,15 @@ export async function updateGradeEntry(
       normalizedCode,
       gradeId,
     );
-    if (conflict) {
+    if (conflict && !options?.confirmDuplicate) {
       await client.query('ROLLBACK');
       return {
         ok: false,
         code: 'DUPLICATE_COURSE',
-        error: `Duplicate course code ${conflict.normalizedCode}: already entered on row ${conflict.rowNumber}.`,
+        error: `${conflict.normalizedCode} is listed twice on your slip (already entered on row ${conflict.rowNumber}). Confirm to keep both rows.`,
       };
     }
+    duplicateConfirmed = Boolean(conflict && options?.confirmDuplicate);
 
     const newRes = await client.query<typeof oldRow>(
       `UPDATE result_grades
@@ -1306,6 +1482,7 @@ export async function updateGradeEntry(
     oldValues: oldMapped!,
     newValues: newMapped!,
     wasVerified: resultMeta?.status === 'verified',
+    duplicateConfirmed,
   };
 }
 
@@ -1377,29 +1554,51 @@ export async function verifyResult(
   pool: pg.Pool,
   resultId: string,
   verifiedBy: string,
+  options?: { confirmDuplicates?: boolean; confirmUnmatchedResits?: boolean },
 ): Promise<
-  | { ok: true; verifiedAt: string; gradeCount: number }
-  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES' | 'NO_MARKS' | 'DUPLICATE_COURSE'; error: string }
+  | {
+      ok: true;
+      verifiedAt: string;
+      gradeCount: number;
+      duplicateGroups: DuplicateCourseGroup[];
+      duplicatesConfirmed: boolean;
+      unmatchedResitRows: ResitRowMatch[];
+      unmatchedResitsConfirmed: boolean;
+    }
+  | {
+      ok: false;
+      code: 'NOT_FOUND' | 'NO_GRADES' | 'NO_MARKS' | 'DUPLICATE_COURSE' | 'UNMATCHED_RESIT_COURSES';
+      error: string;
+      duplicateGroups?: DuplicateCourseGroup[];
+      unmatchedResitRows?: ResitRowMatch[];
+    }
 > {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const rRes = await client.query<{ id: string; current_document_id: string | null }>(
-      'SELECT id, current_document_id FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    const rRes = await client.query<{
+      id: string;
+      student_id: string;
+      current_document_id: string | null;
+      result_kind: ResultKind | null;
+    }>(
+      'SELECT id, student_id, current_document_id, result_kind FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [resultId],
     );
     if (!rRes.rows[0]) {
       await client.query('ROLLBACK');
       return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
+    const resultRow = rRes.rows[0];
 
     const gRowsRes = await client.query<{
       course_code: string;
+      course_name: string;
       exam_mark: string | null;
       mark: string | null;
       grade: string;
     }>(
-      `SELECT course_code, exam_mark, mark, grade
+      `SELECT course_code, course_name, exam_mark, mark, grade
        FROM result_grades
        WHERE result_id = $1
        ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
@@ -1418,7 +1617,7 @@ export async function verifyResult(
     const hasAnyMarks = gRowsRes.rows.some(
       (g) => g.exam_mark !== null || g.mark !== null || g.grade.trim() !== '',
     );
-    if (rRes.rows[0].current_document_id === null && !hasAnyMarks) {
+    if (resultRow.current_document_id === null && !hasAnyMarks) {
       await client.query('ROLLBACK');
       return {
         ok: false,
@@ -1430,13 +1629,37 @@ export async function verifyResult(
     const duplicates = findDuplicateCourseRows(
       gRowsRes.rows.map((r) => ({ courseCode: r.course_code })),
     );
-    if (duplicates.groups.length > 0) {
+    if (duplicates.groups.length > 0 && !options?.confirmDuplicates) {
       await client.query('ROLLBACK');
       return {
         ok: false,
         code: 'DUPLICATE_COURSE',
+        duplicateGroups: duplicates.groups,
         error: formatDuplicateVerifyError(duplicates.groups),
       };
+    }
+
+    let unmatchedResitRows: ResitRowMatch[] = [];
+    if (resultRow.result_kind === 'resit') {
+      const failedAttempts = await getStudentEarlierFailedAttempts(
+        pool,
+        resultRow.student_id,
+        resultId,
+      );
+      const matchPlan = matchResitRowsToFailedAttempts(
+        gRowsRes.rows.map((r) => ({ courseCode: r.course_code, courseName: r.course_name })),
+        failedAttempts,
+      );
+      unmatchedResitRows = matchPlan.unmatchedRows;
+      if (unmatchedResitRows.length > 0 && !options?.confirmUnmatchedResits) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          code: 'UNMATCHED_RESIT_COURSES',
+          unmatchedResitRows,
+          error: formatUnmatchedResitError(unmatchedResitRows),
+        };
+      }
     }
 
     const upRes = await client.query<{ verified_at: Date }>(
@@ -1451,6 +1674,10 @@ export async function verifyResult(
       ok: true,
       verifiedAt: upRes.rows[0].verified_at.toISOString(),
       gradeCount,
+      duplicateGroups: duplicates.groups,
+      duplicatesConfirmed: duplicates.groups.length > 0 && Boolean(options?.confirmDuplicates),
+      unmatchedResitRows,
+      unmatchedResitsConfirmed: unmatchedResitRows.length > 0 && Boolean(options?.confirmUnmatchedResits),
     };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -1465,27 +1692,33 @@ export async function findActiveResultByTerm(
   studentId: string,
   academicYear: string,
   semester: string,
+  options?: { resultKind?: ResultKind },
 ): Promise<{
   id: string;
   academicYear: string;
   semester: string;
+  resultKind: ResultKind;
   currentDocumentId: string | null;
   status: ResultStatus;
 } | null> {
   const targetYear = normalizeAcademicYearKey(academicYear);
   const targetSem = canonicalSemesterName(semester);
+  const targetKind: ResultKind = options?.resultKind === 'resit' ? 'resit' : 'regular';
   const res = await pool.query<{
     id: string;
     academic_year: string;
     semester: string;
+    result_kind: ResultKind | null;
     current_document_id: string | null;
     status: ResultStatus;
   }>(
-    `SELECT id, academic_year, semester, current_document_id, status
+    `SELECT id, academic_year, semester, result_kind, current_document_id, status
      FROM academic_results
-     WHERE student_id = $1 AND deleted_at IS NULL
+     WHERE student_id = $1
+       AND deleted_at IS NULL
+       AND result_kind = $2
      ORDER BY current_document_id IS NULL ASC, updated_at DESC`,
-    [studentId],
+    [studentId, targetKind],
   );
   for (const row of res.rows) {
     if (
@@ -1498,6 +1731,7 @@ export async function findActiveResultByTerm(
         id: row.id,
         academicYear: row.academic_year,
         semester: row.semester,
+        resultKind: row.result_kind === 'resit' ? 'resit' : 'regular',
         currentDocumentId: row.current_document_id,
         status: row.status,
       };
@@ -1511,6 +1745,7 @@ export async function findActiveResultByTerm(
         id: row.id,
         academicYear: row.academic_year,
         semester: row.semester,
+        resultKind: row.result_kind === 'resit' ? 'resit' : 'regular',
         currentDocumentId: row.current_document_id,
         status: row.status,
       };
@@ -1835,22 +2070,36 @@ export async function removeUngradedSyncedCourse(
 /**
  * Transactional batch import from a Result PDF:
  * - Overwrites CA, exam, final mark, and grade onto existing courses in the same semester
- *   matched by normalized course code (so Academics courses get merged instead of duplicated).
- * - Inserts unmatched new courses normally.
- * - Rejects duplicates inside the same import batch.
+ *   matched 1-to-1 by normalized course code (never merging two printed rows together).
+ * - Inserts unmatched new courses and additional repeated printed rows as distinct rows.
+ * - Requires explicit confirmDuplicates=true when the batch contains repeated course codes.
  */
 export async function upsertExtractedGradesBatch(
   pool: pg.Pool,
   resultId: string,
   incoming: IncomingGradeForMerge[],
+  options?: { confirmDuplicates?: boolean },
 ): Promise<
-  | { ok: true; updatedCount: number; insertedCount: number; wasVerified: boolean }
-  | { ok: false; code: 'NOT_FOUND' | 'DUPLICATE_COURSE'; error: string }
+  | {
+      ok: true;
+      updatedCount: number;
+      insertedCount: number;
+      wasVerified: boolean;
+      duplicateGroups: DuplicateCourseGroup[];
+      duplicatesConfirmed: boolean;
+    }
+  | {
+      ok: false;
+      code: 'NOT_FOUND' | 'MISSING_CODE' | 'DUPLICATE_CONFIRMATION_REQUIRED';
+      error: string;
+      duplicateGroups?: DuplicateCourseGroup[];
+    }
 > {
   let resultMeta: { student_id: string; academic_year: string; semester: string; status: ResultStatus } | null = null;
   const caRowsToSync: ResultCaSyncInput[] = [];
   let updatedCount = 0;
   let insertedCount = 0;
+  let duplicateGroups: DuplicateCourseGroup[] = [];
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -1900,11 +2149,18 @@ export async function upsertExtractedGradesBatch(
         grade: r.grade,
       })),
       incoming,
+      options,
     );
     if (!plan.ok) {
       await client.query('ROLLBACK');
-      return { ok: false, code: 'DUPLICATE_COURSE', error: plan.error };
+      return {
+        ok: false,
+        code: plan.code,
+        error: plan.error,
+        duplicateGroups: plan.duplicateGroups,
+      };
     }
+    duplicateGroups = plan.duplicateGroups;
 
     let nextOrder =
       existingRes.rows.reduce((max, r) => Math.max(max, r.sort_order + 1), 0);
@@ -1991,6 +2247,8 @@ export async function upsertExtractedGradesBatch(
     updatedCount,
     insertedCount,
     wasVerified: resultMeta?.status === 'verified',
+    duplicateGroups,
+    duplicatesConfirmed: duplicateGroups.length > 0 && Boolean(options?.confirmDuplicates),
   };
 }
 

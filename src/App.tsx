@@ -498,7 +498,7 @@ export default function App() {
                 aria-label="Academic year view"
                 value={effectiveViewYear}
                 onChange={(e) => handleSelectViewYear(e.target.value)}
-                className="min-h-[36px] max-w-[165px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-medium text-slate-800 tabular-nums dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                className="min-h-[36px] w-auto min-w-[168px] shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 pr-7 font-mono text-xs font-medium text-slate-800 whitespace-nowrap tabular-nums sm:min-w-[186px] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 {selectableYears.map((yr) => (
                   <option key={yr.academicYear} value={yr.academicYear}>

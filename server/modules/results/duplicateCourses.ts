@@ -3,50 +3,61 @@ export interface DuplicateCourseGroup {
   rowNumbers: number[]; // 1-based row positions
 }
 
+export interface MissingRowsWarning {
+  detected: boolean;
+  reason: string;
+  extractedRowCount: number;
+  savedRowCount: number;
+  missingDuplicateCodes: string[];
+  printedAttemptedCredits: number | null;
+  savedAttemptedCredits: number;
+}
+
 export function normalizeCourseCode(code: string | null | undefined): string {
   return (code ?? '').trim().toUpperCase();
 }
 
+function formatRepeatPhrase(count: number): string {
+  if (count === 2) return 'listed twice on your slip';
+  return `listed ${count} times on your slip`;
+}
+
 /**
- * Finds all course codes (case-insensitive, trimmed) that appear more than once.
+ * Finds all course codes (case/space/punctuation-insensitive) that appear more than once.
  * Returns 1-based row positions so UI and server messages point straight to the row.
  */
 export function findDuplicateCourseRows(
   rows: ReadonlyArray<{ courseCode: string | null | undefined }>,
 ): {
   groups: DuplicateCourseGroup[];
-  rowMessages: Map<number, string>; // 0-based index -> human-readable duplicate message
+  rowMessages: Map<number, string>; // 0-based index -> human-readable warning message
 } {
-  const buckets = new Map<string, number[]>();
+  const buckets = new Map<string, { displayCode: string; rowNumbers: number[] }>();
   rows.forEach((row, idx) => {
-    const code = normalizeCourseCode(row.courseCode);
-    if (!code) return;
-    const list = buckets.get(code) ?? [];
-    list.push(idx + 1);
-    buckets.set(code, list);
+    const key = courseCodeMatchKey(row.courseCode);
+    const display = normalizeCourseCode(row.courseCode);
+    if (!key || !display) return;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.rowNumbers.push(idx + 1);
+    } else {
+      buckets.set(key, { displayCode: display, rowNumbers: [idx + 1] });
+    }
   });
 
   const groups: DuplicateCourseGroup[] = [];
   const rowMessages = new Map<number, string>();
 
-  for (const [normalizedCode, rowNumbers] of buckets.entries()) {
+  for (const { displayCode, rowNumbers } of buckets.values()) {
     if (rowNumbers.length < 2) continue;
-    groups.push({ normalizedCode, rowNumbers });
-    const firstRow = rowNumbers[0];
-    rowNumbers.forEach((rowNum, pos) => {
-      const idx = rowNum - 1;
-      if (pos === 0) {
-        const others = rowNumbers.slice(1).join(', ');
-        rowMessages.set(
-          idx,
-          `Duplicate course code ${normalizedCode} (repeated on row${rowNumbers.length > 2 ? 's' : ''} ${others}).`,
-        );
-      } else {
-        rowMessages.set(
-          idx,
-          `Duplicate course code ${normalizedCode} (duplicates row ${firstRow}).`,
-        );
-      }
+    groups.push({ normalizedCode: displayCode, rowNumbers });
+    const phrase = formatRepeatPhrase(rowNumbers.length);
+    const rowsLabel = `rows ${rowNumbers.join(', ')}`;
+    rowNumbers.forEach((rowNum) => {
+      rowMessages.set(
+        rowNum - 1,
+        `${displayCode} is ${phrase} (${rowsLabel}). Confirm to keep every printed row.`,
+      );
     });
   }
 
@@ -55,20 +66,21 @@ export function findDuplicateCourseRows(
 
 /**
  * Checks whether a candidate course code collides with an existing row
- * (case-insensitive, trimmed), optionally skipping one row index (for edits).
+ * (case/space/punctuation-insensitive), optionally skipping one row id (for edits).
  */
 export function findConflictingCourseRow(
   existingRows: ReadonlyArray<{ id?: string; courseCode: string | null | undefined }>,
   candidateCode: string | null | undefined,
   excludeId?: string,
 ): { rowNumber: number; normalizedCode: string } | null {
-  const target = normalizeCourseCode(candidateCode);
-  if (!target) return null;
+  const targetKey = courseCodeMatchKey(candidateCode);
+  const targetDisplay = normalizeCourseCode(candidateCode);
+  if (!targetKey || !targetDisplay) return null;
   for (let i = 0; i < existingRows.length; i += 1) {
     const row = existingRows[i];
     if (excludeId && row.id === excludeId) continue;
-    if (normalizeCourseCode(row.courseCode) === target) {
-      return { rowNumber: i + 1, normalizedCode: target };
+    if (courseCodeMatchKey(row.courseCode) === targetKey) {
+      return { rowNumber: i + 1, normalizedCode: targetDisplay };
     }
   }
   return null;
@@ -77,9 +89,9 @@ export function findConflictingCourseRow(
 export function formatDuplicateVerifyError(groups: ReadonlyArray<DuplicateCourseGroup>): string {
   if (groups.length === 0) return '';
   const summary = groups
-    .map((g) => `${g.normalizedCode} (rows ${g.rowNumbers.join(', ')})`)
+    .map((g) => `${g.normalizedCode} (${formatRepeatPhrase(g.rowNumbers.length)}, rows ${g.rowNumbers.join(', ')})`)
     .join('; ');
-  return `Cannot verify result with duplicate course codes: ${summary}. Remove or edit the duplicate row first.`;
+  return `Repeated course code(s) found: ${summary}. Confirm that all repeated rows match your official slip before verifying.`;
 }
 
 /**
@@ -139,43 +151,66 @@ export type PlannedGradeMergeOp =
     };
 
 /**
- * Matches incoming PDF rows against existing semester courses by normalized code.
- * - Duplicates inside the incoming batch itself are rejected.
- * - Matches against an existing course produce an 'update' op that overwrites CA/exam/final/grade
- *   (preserving an existing CA/exam/final value only when the incoming PDF row leaves it null).
- * - Unmatched rows produce an 'insert' op.
+ * Matches incoming PDF rows against existing semester courses by normalized code 1-to-1.
+ * - Never merges or overwrites one printed incoming row with another.
+ * - If the incoming batch contains repeated course codes and confirmDuplicates is not true,
+ *   returns DUPLICATE_CONFIRMATION_REQUIRED with the duplicate groups so the UI asks the student to confirm.
+ * - When confirmDuplicates is true, every printed row is preserved (1st row can fill/update an
+ *   existing matching row, remaining printed rows are inserted as separate rows).
  */
 export function planExtractedGradeUpserts(
   existing: ReadonlyArray<ExistingGradeForMerge>,
   incoming: ReadonlyArray<IncomingGradeForMerge>,
-): { ok: true; ops: PlannedGradeMergeOp[] } | { ok: false; error: string } {
-  const seenBatch = new Map<string, number>();
+  options?: { confirmDuplicates?: boolean },
+):
+  | { ok: true; ops: PlannedGradeMergeOp[]; duplicateGroups: DuplicateCourseGroup[] }
+  | {
+      ok: false;
+      code: 'MISSING_CODE' | 'DUPLICATE_CONFIRMATION_REQUIRED';
+      error: string;
+      duplicateGroups?: DuplicateCourseGroup[];
+    } {
   for (let i = 0; i < incoming.length; i += 1) {
     const key = courseCodeMatchKey(incoming[i].courseCode);
     if (!key) {
-      return { ok: false, error: `Incoming row ${i + 1} is missing a course code.` };
-    }
-    const prev = seenBatch.get(key);
-    if (prev !== undefined) {
       return {
         ok: false,
-        error: `Duplicate course code ${normalizeCourseCode(incoming[i].courseCode)} in import batch (rows ${prev + 1} and ${i + 1}).`,
+        code: 'MISSING_CODE',
+        error: `Incoming row ${i + 1} is missing a course code.`,
       };
     }
-    seenBatch.set(key, i);
   }
 
-  const existingByKey = new Map<string, ExistingGradeForMerge>();
+  const dupInfo = findDuplicateCourseRows(incoming);
+  if (dupInfo.groups.length > 0 && !options?.confirmDuplicates) {
+    const detail = dupInfo.groups
+      .map(
+        (g) =>
+          `${g.normalizedCode} is ${formatRepeatPhrase(g.rowNumbers.length)} (rows ${g.rowNumbers.join(', ')})`,
+      )
+      .join('; ');
+    return {
+      ok: false,
+      code: 'DUPLICATE_CONFIRMATION_REQUIRED',
+      duplicateGroups: dupInfo.groups,
+      error: `${detail}. Confirm that you want to keep every printed row as shown on your slip.`,
+    };
+  }
+
+  // Keep existing rows in an ordered queue per code so each incoming row matches at most ONE existing row.
+  const existingQueues = new Map<string, ExistingGradeForMerge[]>();
   for (const row of existing) {
     const key = courseCodeMatchKey(row.courseCode);
-    if (key && !existingByKey.has(key)) {
-      existingByKey.set(key, row);
-    }
+    if (!key) continue;
+    const list = existingQueues.get(key) ?? [];
+    list.push(row);
+    existingQueues.set(key, list);
   }
 
   const ops: PlannedGradeMergeOp[] = incoming.map((item) => {
     const key = courseCodeMatchKey(item.courseCode);
-    const matched = existingByKey.get(key);
+    const queue = existingQueues.get(key);
+    const matched = queue && queue.length > 0 ? queue.shift() : undefined;
     const normalizedCode = normalizeCourseCode(item.courseCode);
     if (matched) {
       return {
@@ -207,7 +242,84 @@ export function planExtractedGradeUpserts(
     };
   });
 
-  return { ok: true, ops };
+  return { ok: true, ops, duplicateGroups: dupInfo.groups };
+}
+
+/**
+ * Flags existing results that appear to have lost one or more rows compared to
+ * the last extracted PDF summary or printed attempted credits.
+ */
+export function detectPossibleMissingRows(input: {
+  extractedRows: ReadonlyArray<{ courseCode: string | null | undefined }> | null | undefined;
+  savedCourseCodes: ReadonlyArray<string | null | undefined>;
+  printedAttemptedCredits: number | null;
+  savedAttemptedCredits: number;
+}): MissingRowsWarning | null {
+  const savedRowCount = input.savedCourseCodes.length;
+  const extractedRows = Array.isArray(input.extractedRows) ? input.extractedRows : [];
+  const extractedRowCount = extractedRows.length;
+  const printedAttempted =
+    input.printedAttemptedCredits !== null && Number.isFinite(input.printedAttemptedCredits)
+      ? Number(input.printedAttemptedCredits)
+      : null;
+  const savedAttempted = Number.isFinite(input.savedAttemptedCredits)
+    ? Number(input.savedAttemptedCredits.toFixed(2))
+    : 0;
+
+  if (savedRowCount === 0) return null;
+
+  const extractedCounts = new Map<string, { display: string; count: number }>();
+  for (const r of extractedRows) {
+    const key = courseCodeMatchKey(r.courseCode);
+    const display = normalizeCourseCode(r.courseCode);
+    if (!key || !display) continue;
+    const prev = extractedCounts.get(key);
+    if (prev) prev.count += 1;
+    else extractedCounts.set(key, { display, count: 1 });
+  }
+
+  const savedCounts = new Map<string, number>();
+  for (const code of input.savedCourseCodes) {
+    const key = courseCodeMatchKey(code);
+    if (!key) continue;
+    savedCounts.set(key, (savedCounts.get(key) ?? 0) + 1);
+  }
+
+  const missingDuplicateCodes: string[] = [];
+  for (const [key, ext] of extractedCounts.entries()) {
+    if (ext.count >= 2 && (savedCounts.get(key) ?? 0) < ext.count) {
+      missingDuplicateCodes.push(ext.display);
+    }
+  }
+
+  const reasons: string[] = [];
+  if (missingDuplicateCodes.length > 0) {
+    reasons.push(
+      `Repeated course code${missingDuplicateCodes.length === 1 ? '' : 's'} on your PDF (${missingDuplicateCodes.join(', ')}) appear fewer times in saved rows.`,
+    );
+  } else if (extractedRowCount > savedRowCount) {
+    reasons.push(
+      `PDF extraction found ${extractedRowCount} rows, but only ${savedRowCount} rows are saved.`,
+    );
+  }
+
+  if (printedAttempted !== null && printedAttempted > 0 && printedAttempted - savedAttempted > 0.01) {
+    reasons.push(
+      `Printed attempted credits (${printedAttempted}) exceed saved row credits (${savedAttempted}).`,
+    );
+  }
+
+  if (reasons.length === 0) return null;
+
+  return {
+    detected: true,
+    reason: reasons.join(' '),
+    extractedRowCount,
+    savedRowCount,
+    missingDuplicateCodes,
+    printedAttemptedCredits: printedAttempted,
+    savedAttemptedCredits: savedAttempted,
+  };
 }
 
 /**

@@ -40,6 +40,7 @@ export interface VerifiedSemesterInput {
   printedGpaText: string | null;
   printedCreditsEarned: number | null;
   printedAttemptedCredits: number | null;
+  resultKind?: 'regular' | 'resit';
   grades: VerifiedGradeInput[];
 }
 
@@ -88,6 +89,7 @@ export interface SemesterGpaSummary {
   printedGpa: number | null;
   printedGpaText: string | null;
   printedCreditsEarned: number | null;
+  resultKind?: 'regular' | 'resit';
   warnings: DiscrepancyWarning[];
   courses: EvaluatedCourseAttempt[];
 }
@@ -285,6 +287,9 @@ export function sortVerifiedSemesters(semesters: VerifiedSemesterInput[]): Verif
     const ra = semesterRank(a.semester);
     const rb = semesterRank(b.semester);
     if (ra !== rb) return ra - rb;
+    const ka = a.resultKind === 'resit' ? 1 : 0;
+    const kb = b.resultKind === 'resit' ? 1 : 0;
+    if (ka !== kb) return ka - kb;
     const semCmp = a.semester.localeCompare(b.semester);
     if (semCmp !== 0) return semCmp;
     const da = a.verifiedAt ?? a.createdAt;
@@ -438,13 +443,18 @@ function selectEffectiveAttempts(
   retakePolicy: RetakePolicy,
 ): EvaluatedCourseAttempt[] {
   if (retakePolicy === 'all_attempts') return allAttempts;
-  const latestByCode = new Map<string, EvaluatedCourseAttempt>();
+  // Attempts are already chronologically sorted.
+  // Keep ALL printed rows belonging to the latest official result slip per course code,
+  // so repeated course codes printed on the same slip both count toward credits and GPA.
+  const latestResultIdByCode = new Map<string, string>();
   for (const attempt of allAttempts) {
     const code = attempt.courseCode.trim().toUpperCase();
-    // Attempts are already chronologically sorted, so overwriting preserves latest attempt.
-    latestByCode.set(code, attempt);
+    latestResultIdByCode.set(code, attempt.resultId);
   }
-  return Array.from(latestByCode.values());
+  return allAttempts.filter((attempt) => {
+    const code = attempt.courseCode.trim().toUpperCase();
+    return latestResultIdByCode.get(code) === attempt.resultId;
+  });
 }
 
 export function buildScaleGpaReport(input: {
@@ -581,6 +591,7 @@ export function buildScaleGpaReport(input: {
       printedGpa: sem.printedGpa,
       printedGpaText: sem.printedGpaText,
       printedCreditsEarned: sem.printedCreditsEarned,
+      resultKind: sem.resultKind ?? 'regular',
       warnings: semWarnings,
       courses: evaluatedCourses,
     });
@@ -603,8 +614,32 @@ export function buildScaleGpaReport(input: {
     isWeak: c.isWeak,
   }));
 
+  // Build Resit Tracker & latest attempt map: group attempts by course code chronologically
+  const byCode = new Map<string, EvaluatedCourseAttempt[]>();
+  for (const c of allEvaluated) {
+    const arr = byCode.get(c.courseCode) ?? [];
+    arr.push(c);
+    byCode.set(c.courseCode, arr);
+  }
+
+  // Once a course is passed on a later attempt (earnsCredit === true), remove its earlier
+  // failed attempts from Weak Courses so it is treated as a normal passed course everywhere.
+  // Keep only courses whose latest attempt is weak (and did not pass a prior failure).
   const weakCourses: WeakCourseItem[] = allEvaluated
-    .filter((c) => c.isWeak)
+    .filter((c) => {
+      if (!c.isWeak) return false;
+      const attempts = byCode.get(c.courseCode) ?? [];
+      if (attempts.length === 0) return true;
+      const latest = attempts[attempts.length - 1];
+      const hadFailure = attempts.some((a) => !a.earnsCredit);
+      if (hadFailure && latest.earnsCredit) {
+        return false;
+      }
+      // Also avoid listing superseded weak attempts when a newer attempt exists
+      const isLatestAttempt =
+        latest.resultId === c.resultId && latest.orderKey === c.orderKey;
+      return isLatestAttempt;
+    })
     .map((c) => ({
       courseCode: c.courseCode,
       courseName: c.courseName,
@@ -621,17 +656,9 @@ export function buildScaleGpaReport(input: {
       reasons: c.weakReasons,
     }));
 
-  // Build Resit Tracker: group attempts by course code chronologically
   const semSummaryByResultId = new Map<string, SemesterGpaSummary>();
   for (const s of semesterSummaries) {
     semSummaryByResultId.set(s.resultId, s);
-  }
-
-  const byCode = new Map<string, EvaluatedCourseAttempt[]>();
-  for (const c of allEvaluated) {
-    const arr = byCode.get(c.courseCode) ?? [];
-    arr.push(c);
-    byCode.set(c.courseCode, arr);
   }
 
   const resits: ResitItem[] = [];
@@ -667,14 +694,13 @@ export function buildScaleGpaReport(input: {
     });
 
     const withoutLatest = allEvaluated.filter(
-      (e) => !(e.resultId === latest.resultId && e.courseCode === latest.courseCode),
+      (e) => !(e.resultId === latest.resultId && e.orderKey === latest.orderKey),
     );
     const beforeLatestStats = summarizeAttempts(
       selectEffectiveAttempts(withoutLatest, retakePolicy),
     );
     const cumulativeGpaBeforePass = attempts.length >= 2 ? beforeLatestStats.gpa : null;
-    const cumulativeGpaAfterLatest =
-      attemptDetails[attemptDetails.length - 1]?.cumulativeGpaAfter ?? cumStats.gpa;
+    const cumulativeGpaAfterLatest = attempts.length >= 2 ? cumStats.gpa : (attemptDetails[attemptDetails.length - 1]?.cumulativeGpaAfter ?? cumStats.gpa);
     const gpaDelta =
       attempts.length >= 2 &&
       cumulativeGpaBeforePass !== null &&
@@ -730,5 +756,57 @@ export function buildScaleGpaReport(input: {
     weakCourses,
     resits,
     warnings: allWarnings,
+  };
+}
+
+export interface ResitVerifyImpact {
+  retakePolicy: RetakePolicy;
+  gpaBefore: number | null;
+  gpaAfter: number | null;
+  gpaDelta: number | null;
+  clearedCourses: string[];
+  stillOpenCourses: string[];
+}
+
+export function summarizeResitVerifyImpact(
+  before: ScaleGpaReport | null,
+  after: ScaleGpaReport | null,
+  retakePolicy: RetakePolicy,
+  resitCourseCodes?: string[],
+): ResitVerifyImpact {
+  const gpaBefore = before?.cumulativeGpa ?? null;
+  const gpaAfter = after?.cumulativeGpa ?? null;
+  const gpaDelta =
+    gpaBefore !== null && gpaAfter !== null ? round2(gpaAfter - gpaBefore) : null;
+
+  const beforeStatus = new Map<string, ResitStatus>();
+  for (const r of before?.resits ?? []) {
+    beforeStatus.set(r.courseCode.trim().toUpperCase(), r.effectiveStatus);
+  }
+  const focusCodes = resitCourseCodes
+    ? new Set(resitCourseCodes.map((c) => c.trim().toUpperCase()))
+    : null;
+
+  const clearedCourses: string[] = [];
+  const stillOpenCourses: string[] = [];
+
+  for (const r of after?.resits ?? []) {
+    const code = r.courseCode.trim().toUpperCase();
+    if (focusCodes && !focusCodes.has(code)) continue;
+    const prev = beforeStatus.get(code);
+    if (r.effectiveStatus === 'passed' && prev && prev !== 'passed') {
+      clearedCourses.push(code);
+    } else if (r.effectiveStatus !== 'passed') {
+      stillOpenCourses.push(code);
+    }
+  }
+
+  return {
+    retakePolicy,
+    gpaBefore,
+    gpaAfter,
+    gpaDelta,
+    clearedCourses,
+    stillOpenCourses,
   };
 }

@@ -24,6 +24,7 @@ import type {
   ExtractionFlag,
   ResultAutoMatchSummaryDTO,
   ResultGrade,
+  ResitVerifyImpact,
   User,
 } from '../../types';
 import { ResultCommentsSection } from './ResultCommentsSection';
@@ -61,9 +62,12 @@ export function ResultDetailView({
   const [grade, setGrade] = useState('');
   const [gradeSaving, setGradeSaving] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
+  const [confirmManualDuplicate, setConfirmManualDuplicate] = useState(false);
 
   // Extraction state
   const [selectedExtracted, setSelectedExtracted] = useState<Record<number, boolean>>({});
+  const [confirmImportDuplicates, setConfirmImportDuplicates] = useState(false);
+  const [confirmImportUnmatchedResits, setConfirmImportUnmatchedResits] = useState(false);
   const [reExtracting, setReExtracting] = useState(false);
   const [importingSelected, setImportingSelected] = useState(false);
   const [autoMatchLoading, setAutoMatchLoading] = useState(false);
@@ -98,6 +102,8 @@ export function ResultDetailView({
 
   // Verify state
   const [verifying, setVerifying] = useState(false);
+  const [confirmVerifyDuplicates, setConfirmVerifyDuplicates] = useState(false);
+  const [confirmVerifyUnmatchedResits, setConfirmVerifyUnmatchedResits] = useState(false);
 
   // Delete single grade confirmation
   const [deleteGradeTarget, setDeleteGradeTarget] = useState<ResultGrade | null>(null);
@@ -109,39 +115,49 @@ export function ResultDetailView({
 
   const getExtractedDuplicateMap = (detail: AcademicResultDetail): Map<number, string> => {
     const rows = detail.extractionSummary?.rows ?? [];
-    const firstExtractedByKey = new Map<string, number>();
-    const warnings = new Map<number, string>();
+    const buckets = new Map<string, { display: string; rowNumbers: number[] }>();
     rows.forEach((row, idx) => {
       const key = matchCodeKey(row.courseCode);
-      if (!key) return;
-      const earlierIdx = firstExtractedByKey.get(key);
-      if (earlierIdx !== undefined) {
-        warnings.set(
-          idx,
-          `Duplicate of extracted row ${earlierIdx + 1} (${normalizeCode(row.courseCode)}).`,
-        );
-      } else {
-        firstExtractedByKey.set(key, idx);
-      }
+      const display = normalizeCode(row.courseCode);
+      if (!key || !display) return;
+      const existing = buckets.get(key);
+      if (existing) existing.rowNumbers.push(idx + 1);
+      else buckets.set(key, { display, rowNumbers: [idx + 1] });
     });
+    const warnings = new Map<number, string>();
+    for (const { display, rowNumbers } of buckets.values()) {
+      if (rowNumbers.length < 2) continue;
+      const phrase =
+        rowNumbers.length === 2
+          ? 'listed twice on your slip'
+          : `listed ${rowNumbers.length} times on your slip`;
+      rowNumbers.forEach((rowNum) => {
+        warnings.set(
+          rowNum - 1,
+          `${display} is ${phrase} (rows ${rowNumbers.join(', ')}). Confirm below to keep every printed row.`,
+        );
+      });
+    }
     return warnings;
   };
 
   const getExtractedUpdateMap = (detail: AcademicResultDetail): Map<number, { rowNumber: number; gradeId: string; isPending: boolean }> => {
     const rows = detail.extractionSummary?.rows ?? [];
-    const savedByKey = new Map<string, { rowNumber: number; gradeId: string; isPending: boolean }>();
+    const savedQueues = new Map<string, Array<{ rowNumber: number; gradeId: string; isPending: boolean }>>();
     detail.grades.forEach((g, idx) => {
       const key = matchCodeKey(g.courseCode);
-      if (key && !savedByKey.has(key)) {
-        const isPending = g.examMark === null && g.mark === null && g.grade.trim() === '';
-        savedByKey.set(key, { rowNumber: idx + 1, gradeId: g.id, isPending });
-      }
+      if (!key) return;
+      const isPending = g.examMark === null && g.mark === null && g.grade.trim() === '';
+      const queue = savedQueues.get(key) ?? [];
+      queue.push({ rowNumber: idx + 1, gradeId: g.id, isPending });
+      savedQueues.set(key, queue);
     });
     const updates = new Map<number, { rowNumber: number; gradeId: string; isPending: boolean }>();
     rows.forEach((row, idx) => {
       const key = matchCodeKey(row.courseCode);
       if (!key) return;
-      const match = savedByKey.get(key);
+      const queue = savedQueues.get(key);
+      const match = queue && queue.length > 0 ? queue.shift() : undefined;
       if (match) updates.set(idx, match);
     });
     return updates;
@@ -149,14 +165,15 @@ export function ResultDetailView({
 
   const syncSelectedExtracted = (detail: AcademicResultDetail) => {
     const rows = detail.extractionSummary?.rows ?? [];
-    const dupMap = getExtractedDuplicateMap(detail);
     const next: Record<number, boolean> = {};
     rows.forEach((row, idx) => {
-      if (row.courseCode && row.courseName && row.creditValue !== null && row.grade && !dupMap.has(idx)) {
+      // Keep every complete printed row selected, including repeated course codes.
+      if (row.courseCode && row.courseName && row.creditValue !== null && row.grade) {
         next[idx] = true;
       }
     });
     setSelectedExtracted(next);
+    setConfirmImportDuplicates(false);
   };
 
   const loadDetail = useCallback(async () => {
@@ -207,6 +224,7 @@ export function ResultDetailView({
     setMark('');
     setGrade(isLetterScale && letterOptions.length > 0 ? letterOptions[0] : '');
     setGradeError(null);
+    setConfirmManualDuplicate(false);
   };
 
   useEffect(() => {
@@ -225,14 +243,20 @@ export function ResultDetailView({
     setMark(entry.mark !== null ? String(entry.mark) : '');
     setGrade(entry.grade);
     setGradeError(null);
+    setConfirmManualDuplicate(false);
     setFeedback(null);
   };
 
   const prefillFromExtracted = (row: ExtractedCourseRow) => {
     const key = matchCodeKey(row.courseCode);
-    const existingMatch = key
-      ? result?.grades.find((g) => matchCodeKey(g.courseCode) === key)
-      : undefined;
+    const extractedCount = key
+      ? (result?.extractionSummary?.rows ?? []).filter((r) => matchCodeKey(r.courseCode) === key).length
+      : 0;
+    const isRepeatedOnSlip = extractedCount >= 2;
+    const existingMatch =
+      key && !isRepeatedOnSlip
+        ? result?.grades.find((g) => matchCodeKey(g.courseCode) === key)
+        : undefined;
     setEditingGradeId(existingMatch?.id ?? null);
     setCourseCode(existingMatch?.courseCode ?? row.courseCode ?? '');
     setCourseName(row.courseName ?? existingMatch?.courseName ?? '');
@@ -254,10 +278,13 @@ export function ResultDetailView({
     setMark(row.finalMark !== null ? String(row.finalMark) : '');
     setGrade(row.grade ?? (isLetterScale && letterOptions.length > 0 ? letterOptions[0] : ''));
     setGradeError(null);
+    setConfirmManualDuplicate(false);
     setFeedback(
-      existingMatch
-        ? `Loaded ${existingMatch.courseCode} to update existing row with PDF marks. Review carefully before saving.`
-        : 'Loaded extracted row into the form. Review carefully before saving — extracted grades are never auto-verified.',
+      isRepeatedOnSlip
+        ? `${normalizeCode(row.courseCode)} is listed twice on your slip — loaded as a separate row so it will not overwrite another printed row.`
+        : existingMatch
+          ? `Loaded ${existingMatch.courseCode} to update existing row with PDF marks. Review carefully before saving.`
+          : 'Loaded extracted row into the form. Review carefully before saving — extracted grades are never auto-verified.',
     );
     const formEl = document.getElementById('gr-code');
     formEl?.focus();
@@ -270,6 +297,18 @@ export function ResultDetailView({
     setFeedback(null);
     setGradeSaving(true);
     try {
+      const candidateKey = matchCodeKey(courseCode);
+      const hasConflict = Boolean(
+        candidateKey &&
+          result.grades.some((g) => g.id !== editingGradeId && matchCodeKey(g.courseCode) === candidateKey),
+      );
+      if (hasConflict && !confirmManualDuplicate) {
+        setGradeError(
+          `${normalizeCode(courseCode)} is already entered on this slip. Check the confirmation box below to keep both printed rows.`,
+        );
+        setGradeSaving(false);
+        return;
+      }
       const payload = {
         courseCode,
         courseName,
@@ -278,6 +317,7 @@ export function ResultDetailView({
         examMark: examMark.trim() === '' ? null : Number(examMark),
         mark: mark.trim() === '' ? null : Number(mark),
         grade,
+        confirmDuplicate: hasConflict ? confirmManualDuplicate : undefined,
       };
       const wasVerified = result.status === 'verified';
       const res = editingGradeId
@@ -290,6 +330,7 @@ export function ResultDetailView({
             { method: 'POST', body: JSON.stringify(payload) },
           );
       setResult(res.result);
+      setConfirmVerifyDuplicates(false);
       resetGradeForm();
       setFeedback(
         wasVerified
@@ -340,12 +381,45 @@ export function ResultDetailView({
     setError(null);
     setFeedback(null);
     try {
-      const res = await apiRequest<{ result: AcademicResultDetail }>(
+      const hasDup = (result.duplicateGroups?.length ?? 0) > 0;
+      const hasUnmatchedResit =
+        result.resultKind === 'resit' && (result.unmatchedResitCodes?.length ?? 0) > 0;
+      const res = await apiRequest<{
+        result: AcademicResultDetail;
+        resitImpact?: ResitVerifyImpact;
+      }>(
         `/api/results/${result.id}/verify`,
-        { method: 'POST' },
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            confirmDuplicates: hasDup ? confirmVerifyDuplicates : undefined,
+            confirmUnmatchedResits: hasUnmatchedResit ? confirmVerifyUnmatchedResits : undefined,
+          }),
+        },
       );
       setResult(res.result);
-      setFeedback('Grades verified and marked official.');
+      setConfirmVerifyDuplicates(false);
+      setConfirmVerifyUnmatchedResits(false);
+      if (res.resitImpact) {
+        const imp = res.resitImpact;
+        const policyLabel =
+          imp.retakePolicy === 'latest_attempt' ? 'latest attempt policy' : 'all attempts policy';
+        const beforeText = imp.gpaBefore !== null ? imp.gpaBefore.toFixed(2) : '—';
+        const afterText = imp.gpaAfter !== null ? imp.gpaAfter.toFixed(2) : '—';
+        const deltaText =
+          imp.gpaDelta !== null
+            ? ` (${imp.gpaDelta >= 0 ? `+${imp.gpaDelta.toFixed(2)}` : imp.gpaDelta.toFixed(2)})`
+            : '';
+        const clearedText =
+          imp.clearedCourses.length > 0 ? ` Cleared: ${imp.clearedCourses.join(', ')}.` : '';
+        const openText =
+          imp.stillOpenCourses.length > 0 ? ` Still open: ${imp.stillOpenCourses.join(', ')}.` : '';
+        setFeedback(
+          `Resit verified. Cumulative GPA: ${beforeText} → ${afterText}${deltaText} (${policyLabel}).${clearedText}${openText}`,
+        );
+      } else {
+        setFeedback('Grades verified and marked official.');
+      }
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not verify grades.');
@@ -459,7 +533,6 @@ export function ResultDetailView({
       return;
     }
 
-    const dupMap = getExtractedDuplicateMap(result);
     setImportingSelected(true);
     setError(null);
     setFeedback(null);
@@ -476,11 +549,6 @@ export function ResultDetailView({
     const skipped: string[] = [];
 
     for (const { row, idx } of selectedEntries) {
-      const code = normalizeCode(row.courseCode);
-      if (dupMap.has(idx)) {
-        skipped.push(`Row ${idx + 1} (${code || 'unknown'}): ${dupMap.get(idx)}`);
-        continue;
-      }
       if (!row.courseCode || !row.courseName || row.creditValue === null || !row.grade) {
         skipped.push(`Row ${idx + 1} (${row.courseCode ?? 'Row'}): missing required fields (load into form to complete)`);
         continue;
@@ -502,6 +570,36 @@ export function ResultDetailView({
       return;
     }
 
+    const seenKeys = new Set<string>();
+    const hasSelectedDuplicates = payloadRows.some((r) => {
+      const key = matchCodeKey(r.courseCode);
+      if (!key) return false;
+      if (seenKeys.has(key)) return true;
+      seenKeys.add(key);
+      return false;
+    });
+    if (hasSelectedDuplicates && !confirmImportDuplicates) {
+      setError(
+        'One or more course codes are listed twice on your slip. Check the confirmation box below to import and keep every printed row.',
+      );
+      setImportingSelected(false);
+      return;
+    }
+
+    const hasSelectedUnmatchedResits =
+      result.resultKind === 'resit' &&
+      selectedEntries.some(({ idx }) => {
+        const m = result.extractedResitMatches?.[idx];
+        return m && !m.matched;
+      });
+    if (hasSelectedUnmatchedResits && !confirmImportUnmatchedResits) {
+      setError(
+        'One or more resit rows do not match an earlier failed attempt. Check the confirmation box below or uncheck those rows before importing.',
+      );
+      setImportingSelected(false);
+      return;
+    }
+
     try {
       const res = await apiRequest<{
         result: AcademicResultDetail;
@@ -509,10 +607,19 @@ export function ResultDetailView({
         insertedCount: number;
       }>(`/api/results/${result.id}/grades/import`, {
         method: 'POST',
-        body: JSON.stringify({ rows: payloadRows }),
+        body: JSON.stringify({
+          rows: payloadRows,
+          confirmDuplicates: hasSelectedDuplicates ? confirmImportDuplicates : undefined,
+          confirmUnmatchedResits: hasSelectedUnmatchedResits
+            ? confirmImportUnmatchedResits
+            : undefined,
+        }),
       });
       setResult(res.result);
       syncSelectedExtracted(res.result);
+      setConfirmVerifyDuplicates(false);
+      setConfirmImportUnmatchedResits(false);
+      setConfirmVerifyUnmatchedResits(false);
       onChanged();
 
       const parts: string[] = [];
@@ -747,8 +854,13 @@ export function ResultDetailView({
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {result.institution}
+            <h1 className="flex flex-wrap items-center gap-2 text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              <span>{result.institution}</span>
+              {result.resultKind === 'resit' && (
+                <span className="rounded-md bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                  Resit slip
+                </span>
+              )}
             </h1>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 dark:text-slate-400">
               <span>{result.academicYear}</span>
@@ -865,18 +977,45 @@ export function ResultDetailView({
               </p>
             )}
             {canMutate && result.status !== 'verified' && (() => {
-              const hasDuplicateGrades = result.grades.some((g) =>
-                g.flags?.some((f) => f.code === 'DUPLICATE_COURSE'),
-              );
+              const hasDuplicateGrades = (result.duplicateGroups?.length ?? 0) > 0;
+              const hasUnmatchedResits =
+                result.resultKind === 'resit' && (result.unmatchedResitCodes?.length ?? 0) > 0;
               return (
-                <div className="flex flex-col items-start gap-1 sm:items-end">
+                <div className="flex flex-col items-start gap-1.5 sm:items-end">
+                  {hasDuplicateGrades && (
+                    <label className="flex max-w-xs cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100">
+                      <input
+                        type="checkbox"
+                        checked={confirmVerifyDuplicates}
+                        onChange={(e) => setConfirmVerifyDuplicates(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-700"
+                      />
+                      <span>
+                        Confirm repeated course code(s) match my official slip and both rows should count.
+                      </span>
+                    </label>
+                  )}
+                  {hasUnmatchedResits && (
+                    <label className="flex max-w-xs cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100">
+                      <input
+                        type="checkbox"
+                        checked={confirmVerifyUnmatchedResits}
+                        onChange={(e) => setConfirmVerifyUnmatchedResits(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-700"
+                      />
+                      <span>
+                        No earlier failed attempt found for {result.unmatchedResitCodes.join(', ')}. Confirm to keep on this resit slip.
+                      </span>
+                    </label>
+                  )}
                   <button
                     type="button"
                     disabled={
                       verifying ||
                       result.grades.length === 0 ||
-                      hasDuplicateGrades ||
-                      result.awaitingResults
+                      result.awaitingResults ||
+                      (hasDuplicateGrades && !confirmVerifyDuplicates) ||
+                      (hasUnmatchedResits && !confirmVerifyUnmatchedResits)
                     }
                     onClick={() => void handleVerify()}
                     title={
@@ -884,20 +1023,17 @@ export function ResultDetailView({
                         ? 'Add at least one course grade before verifying'
                         : result.awaitingResults
                           ? 'Enter at least one exam mark, final mark, or grade (or upload a result PDF) before verifying'
-                          : hasDuplicateGrades
-                            ? 'Fix duplicate course codes before verifying'
-                            : undefined
+                          : hasDuplicateGrades && !confirmVerifyDuplicates
+                            ? 'Confirm repeated course rows before verifying'
+                            : hasUnmatchedResits && !confirmVerifyUnmatchedResits
+                              ? 'Confirm unmatched resit course(s) before verifying'
+                              : undefined
                     }
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
                   >
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                     {verifying ? 'Verifying...' : 'Verify grades'}
                   </button>
-                  {hasDuplicateGrades && (
-                    <span className="text-[11px] font-medium text-red-700 dark:text-red-400">
-                      Remove duplicate course rows before verifying.
-                    </span>
-                  )}
                   {!hasDuplicateGrades && result.awaitingResults && (
                     <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                       Awaiting results — add marks, a grade, or a PDF before verifying.
@@ -1013,6 +1149,24 @@ export function ResultDetailView({
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {result.missingRowsWarning?.detected && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">Possible missing row detected on this result</p>
+            <p className="mt-0.5 text-xs text-amber-900 dark:text-amber-200">
+              {result.missingRowsWarning.reason}{' '}
+              {canMutate
+                ? 'Re-read your PDF below and re-import every printed row (including repeated course codes) so GPA and credits match your official slip.'
+                : 'The student may need to re-import this slip so GPA and credits match.'}
+            </p>
+          </div>
         </div>
       )}
 
@@ -1329,7 +1483,7 @@ export function ResultDetailView({
                         return (
                           <tr
                             key={`${row.courseCode ?? 'row'}-${idx}`}
-                            className={`align-top ${dupMsg ? 'bg-red-50/40 dark:bg-red-950/20' : updateInfo ? 'bg-sky-50/40 dark:bg-sky-950/20' : ''}`}
+                            className={`align-top ${dupMsg ? 'bg-amber-50/50 dark:bg-amber-950/20' : updateInfo ? 'bg-sky-50/40 dark:bg-sky-950/20' : ''}`}
                           >
                             {canMutate && (
                               <td className="px-3 py-2.5">
@@ -1353,18 +1507,36 @@ export function ResultDetailView({
                             </td>
                             <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
                               <div>{row.courseName ?? '—'}</div>
+                              {result.resultKind === 'resit' && (() => {
+                                const match = result.extractedResitMatches?.[idx];
+                                if (!match) return null;
+                                return match.matched && match.previousAttempt ? (
+                                  <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    Matches {match.previousAttempt.academicYear} · {match.previousAttempt.semester} ({match.previousAttempt.grade})
+                                  </p>
+                                ) : (
+                                  <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span>{match.reason}</span>
+                                  </p>
+                                );
+                              })()}
                               {dupMsg && (
-                                <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-red-700 dark:text-red-400">
+                                <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                                   <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
                                   <span>{dupMsg}</span>
                                 </p>
                               )}
-                              {!dupMsg && updateInfo && (
+                              {updateInfo ? (
                                 <p className="mt-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
-                                  Will overwrite CA &amp; exam marks on row #{updateInfo.rowNumber}
+                                  Will update row #{updateInfo.rowNumber}
                                   {updateInfo.isPending ? ' (currently pending)' : ''}.
                                 </p>
-                              )}
+                              ) : dupMsg ? (
+                                <p className="mt-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                  Will be kept as a separate printed row.
+                                </p>
+                              ) : null}
                               {row.flags.length > 0 && (
                                 <div className="mt-1 space-y-1">
                                   {row.flags.map((f, fi) => (
@@ -1423,22 +1595,82 @@ export function ResultDetailView({
                 </table>
               </div>
 
-              {canMutate && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Click <strong>Load into form</strong> to review one row, or import checked rows as Unverified.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={importingSelected || Object.values(selectedExtracted).every((v) => !v)}
-                    onClick={() => void handleImportSelectedRows()}
-                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-xs font-semibold text-white hover:bg-[#173a5d] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    {importingSelected ? 'Importing...' : 'Import / update selected as Unverified'}
-                  </button>
-                </div>
-              )}
+              {canMutate && (() => {
+                const selectedRows = (result.extractionSummary?.rows ?? []).filter(
+                  (_r, idx) => selectedExtracted[idx],
+                );
+                const seen = new Set<string>();
+                const hasSelectedDuplicates = selectedRows.some((r) => {
+                  const k = matchCodeKey(r.courseCode);
+                  if (!k) return false;
+                  if (seen.has(k)) return true;
+                  seen.add(k);
+                  return false;
+                });
+                const selectedUnmatchedResitCodes =
+                  result.resultKind === 'resit'
+                    ? Array.from(
+                        new Set(
+                          (result.extractionSummary?.rows ?? [])
+                            .map((_r, idx) =>
+                              selectedExtracted[idx] ? result.extractedResitMatches?.[idx] : null,
+                            )
+                            .filter((m): m is NonNullable<typeof m> => Boolean(m && !m.matched))
+                            .map((m) => m.courseCode),
+                        ),
+                      )
+                    : [];
+                const hasSelectedUnmatched = selectedUnmatchedResitCodes.length > 0;
+                return (
+                  <div className="space-y-2.5">
+                    {hasSelectedDuplicates && (
+                      <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={confirmImportDuplicates}
+                          onChange={(e) => setConfirmImportDuplicates(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-amber-700"
+                        />
+                        <span>
+                          A course code is listed twice on your slip. Confirm to import and keep every printed row separately so credits and GPA match.
+                        </span>
+                      </label>
+                    )}
+                    {hasSelectedUnmatched && (
+                      <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={confirmImportUnmatchedResits}
+                          onChange={(e) => setConfirmImportUnmatchedResits(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-amber-700"
+                        />
+                        <span>
+                          No earlier failed attempt found for {selectedUnmatchedResitCodes.join(', ')}. Confirm to import anyway or uncheck those rows.
+                        </span>
+                      </label>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Click <strong>Load into form</strong> to review one row, or import checked rows as Unverified.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={
+                          importingSelected ||
+                          Object.values(selectedExtracted).every((v) => !v) ||
+                          (hasSelectedDuplicates && !confirmImportDuplicates) ||
+                          (hasSelectedUnmatched && !confirmImportUnmatchedResits)
+                        }
+                        onClick={() => void handleImportSelectedRows()}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-xs font-semibold text-white hover:bg-[#173a5d] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        {importingSelected ? 'Importing...' : 'Import / update selected as Unverified'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           ) : result.extractionStatus === 'extracted' ? (
             <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
@@ -1744,22 +1976,23 @@ export function ResultDetailView({
                     message: `CA (${caNum}) + Exam (${exNum}) = ${Number((caNum + exNum).toFixed(2))}, which does not match Final (${finNum}).`,
                   });
                 }
+                const candidateKey = matchCodeKey(courseCode);
                 const candidateCode = normalizeCode(courseCode);
-                if (candidateCode) {
-                  const conflictIdx = result.grades.findIndex(
-                    (g) => g.id !== editingGradeId && normalizeCode(g.courseCode) === candidateCode,
-                  );
-                  if (conflictIdx !== -1) {
-                    liveWarnings.push({
-                      code: 'DUPLICATE_COURSE',
-                      severity: 'error',
-                      message: `Duplicate course code ${candidateCode}: already entered on row ${conflictIdx + 1}.`,
-                    });
-                  }
+                const duplicateConflictIdx = candidateKey
+                  ? result.grades.findIndex(
+                      (g) => g.id !== editingGradeId && matchCodeKey(g.courseCode) === candidateKey,
+                    )
+                  : -1;
+                if (duplicateConflictIdx !== -1) {
+                  liveWarnings.push({
+                    code: 'DUPLICATE_COURSE',
+                    severity: 'warning',
+                    message: `${candidateCode} is listed twice on your slip (already entered on row ${duplicateConflictIdx + 1}).`,
+                  });
                 }
-                if (liveWarnings.length === 0) return null;
+                if (liveWarnings.length === 0 && duplicateConflictIdx === -1) return null;
                 return (
-                  <div className="mt-3 space-y-1.5">
+                  <div className="mt-3 space-y-2">
                     {liveWarnings.map((w, i) => (
                       <p
                         key={`${w.code}-${i}`}
@@ -1773,6 +2006,17 @@ export function ResultDetailView({
                         <span>{w.message}</span>
                       </p>
                     ))}
+                    {duplicateConflictIdx !== -1 && (
+                      <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-100">
+                        <input
+                          type="checkbox"
+                          checked={confirmManualDuplicate}
+                          onChange={(e) => setConfirmManualDuplicate(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-amber-700"
+                        />
+                        <span>Confirm {candidateCode} is listed twice on my official slip and keep both rows.</span>
+                      </label>
+                    )}
                   </div>
                 );
               })()}
@@ -1820,7 +2064,7 @@ export function ResultDetailView({
                   <div
                     key={g.id}
                     className={`flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between ${
-                      isDup ? 'bg-red-50/40 dark:bg-red-950/20' : ''
+                      isDup ? 'bg-amber-50/40 dark:bg-amber-950/20' : ''
                     }`}
                   >
                     <div className="min-w-0">
@@ -1842,6 +2086,20 @@ export function ResultDetailView({
                           : ''}
                         {g.grade.trim() ? ` · Grade: ${g.grade}` : ' · Grade: Pending'}
                       </p>
+                      {result.resultKind === 'resit' && (() => {
+                        const match = result.resitMatches?.[gIdx];
+                        if (!match) return null;
+                        return match.matched && match.previousAttempt ? (
+                          <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            Matches {match.previousAttempt.academicYear} · {match.previousAttempt.semester} ({match.previousAttempt.grade}) — original attempt preserved
+                          </p>
+                        ) : (
+                          <p className="mt-1 flex items-start gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>{match.reason}</span>
+                          </p>
+                        );
+                      })()}
                       {g.flags && g.flags.length > 0 && (
                         <div className="mt-1 space-y-0.5">
                           {g.flags.map((f, fi) => (

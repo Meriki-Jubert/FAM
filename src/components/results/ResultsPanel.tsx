@@ -13,6 +13,7 @@ import type {
   AcademicResultDetail,
   AcademicResultSummary,
   GradingScale,
+  ResultKind,
   ResultStatus,
   StudentSummary,
   User,
@@ -55,6 +56,7 @@ export function ResultsPanel({
   const [institution, setInstitution] = useState('');
   const [academicYear, setAcademicYear] = useState('');
   const [semester, setSemester] = useState('First Semester');
+  const [resultKind, setResultKind] = useState<ResultKind>('regular');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -155,6 +157,7 @@ export function ResultsPanel({
       formData.append('institution', institution.trim());
       formData.append('academicYear', academicYear.trim());
       formData.append('semester', semester.trim());
+      formData.append('resultKind', resultKind);
       formData.append('pdf', pdfFile);
 
       const res = await apiRequest<{ result: AcademicResultDetail }>('/api/results', {
@@ -165,6 +168,7 @@ export function ResultsPanel({
       setInstitution('');
       setAcademicYear('');
       setSemester('');
+      setResultKind('regular');
       setPdfFile(null);
       await loadData();
       onYearsUpdated?.();
@@ -220,6 +224,7 @@ export function ResultsPanel({
               setInstitution(myProfileDefaults?.institution || results[0]?.institution || '');
               setAcademicYear(myProfileDefaults?.academicYear || defaultYr);
               setSemester(myProfileDefaults?.semester || 'First Semester');
+              setResultKind('regular');
               setShowUpload(true);
             }}
             className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-medium text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
@@ -351,6 +356,11 @@ export function ResultsPanel({
                     <span className="text-xs text-slate-500 dark:text-slate-400">
                       {r.academicYear} · {r.semester}
                     </span>
+                    {r.resultKind === 'resit' && (
+                      <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
+                        Resit
+                      </span>
+                    )}
                     {r.deletedAt && (
                       <span className="text-xs font-medium text-red-700 dark:text-red-400">
                         · Deleted (PDF kept)
@@ -367,6 +377,11 @@ export function ResultsPanel({
                       : ' · Synced from Academics (no PDF yet)'}
                     {` · Updated ${formatTimestamp(r.updatedAt)}`}
                   </p>
+                  {r.missingRowsWarning?.detected && (
+                    <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                      Possible missing row — open and re-import to verify against your PDF.
+                    </p>
+                  )}
                 </div>
 
                 <div
@@ -495,6 +510,26 @@ export function ResultsPanel({
               </div>
 
               <div>
+                <label htmlFor="up-kind" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Result type
+                </label>
+                <select
+                  id="up-kind"
+                  value={resultKind}
+                  onChange={(e) => setResultKind(e.target.value as ResultKind)}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="regular">Regular semester result</option>
+                  <option value="resit">Resit result</option>
+                </select>
+                {resultKind === 'resit' && (
+                  <p className="mt-1 text-xs text-sky-800 dark:text-sky-300">
+                    Saved separately so your original attempt is never overwritten. Rows are matched by course code to your earlier failed attempts and checked against your retake policy on verify.
+                  </p>
+                )}
+              </div>
+
+              <div>
                 <label htmlFor="up-file" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
                   Result PDF (max 10 MB)
                 </label>
@@ -507,7 +542,9 @@ export function ResultsPanel({
                   className="mt-1.5 block w-full text-sm text-slate-600 file:mr-3 file:min-h-[40px] file:rounded-xl file:border-0 file:bg-slate-100 file:px-4 file:text-xs file:font-semibold file:text-slate-900 hover:file:bg-slate-200 dark:text-slate-300 dark:file:bg-slate-800 dark:file:text-slate-100"
                 />
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  File content and SHA-256 hash are verified server-side. If this semester already has courses from Academics, this PDF attaches to it so you can overwrite CA and exam marks.
+                  {resultKind === 'resit'
+                    ? 'File content and SHA-256 hash are verified server-side. Read locally or with AI just like a regular result.'
+                    : 'File content and SHA-256 hash are verified server-side. If this semester already has courses from Academics, this PDF attaches to it so you can overwrite CA and exam marks.'}
                 </p>
               </div>
 
