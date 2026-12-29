@@ -41,6 +41,7 @@ import {
   getCommentById,
   listCommentsForResult,
 } from '../modules/results/comments.service.js';
+import { autoAddCarryOversForNextYear } from '../modules/academics/academics.service.js';
 import { getStudentGpaReport } from '../modules/gpa/gpa.service.js';
 import { summarizeResitVerifyImpact } from '../modules/gpa/gpaEngine.js';
 import {
@@ -1626,6 +1627,35 @@ export function createResultsRouter(
 
     const updated = await getResultDetail(pool, existing.id);
 
+    let autoAddedCarryOvers: Array<{
+      courseCode: string;
+      courseName: string;
+      targetAcademicYear: string;
+      targetSemester: string;
+    }> = [];
+    try {
+      const carryRes = await autoAddCarryOversForNextYear(pool, existing.studentId, req.auth!.user.id);
+      autoAddedCarryOvers = carryRes.added.map((a) => ({
+        courseCode: a.courseCode,
+        courseName: a.courseName,
+        targetAcademicYear: a.targetAcademicYear,
+        targetSemester: a.targetSemester,
+      }));
+      if (autoAddedCarryOvers.length > 0) {
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: existing.studentId,
+          action: 'academics.carry_overs_auto_added',
+          outcome: 'success',
+          details: { resultId: existing.id, added: autoAddedCarryOvers },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+      }
+    } catch (err) {
+      console.error('Carry-over auto-add error:', err instanceof Error ? err.message : String(err));
+    }
+
     await notifyOnVerifiedResult(pool, {
       resultId: existing.id,
       studentId: existing.studentId,
@@ -1640,6 +1670,7 @@ export function createResultsRouter(
     res.status(200).json({
       result: updated,
       ...(resitImpact ? { resitImpact } : {}),
+      ...(autoAddedCarryOvers.length > 0 ? { autoAddedCarryOvers } : {}),
     });
   }));
 

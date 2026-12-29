@@ -46,6 +46,11 @@ import {
   type SavedResitMeta,
   type SemesterName,
 } from './academicsEngine.js';
+import {
+  planCarryOverAutoAdd,
+  type CarryOverCandidate,
+  type CarryOverPlacementPlan,
+} from './carryOver.js';
 import { parseRegistrationTextLocally, type ParsedRegistrationCourse } from './registrationPdfExtractor.js';
 
 export interface KnownTermDateDTO {
@@ -107,6 +112,15 @@ export interface CourseCaHistoryEntryDTO {
   createdAt: string;
 }
 
+export interface UnresolvedCarryOverRef {
+  courseCode: string;
+  courseName: string;
+  creditValue: number;
+  kind: 'resit' | 'carry_over';
+  originSemesterLabel: string;
+  targetSemester: string | null;
+}
+
 export interface PlannerActiveCourseScope {
   hasActiveTermCourses: boolean;
   activeTermLabel: string | null;
@@ -116,6 +130,7 @@ export interface PlannerActiveCourseScope {
   courses: EnrolledCourseDTO[];
   previewCourses: EnrolledCourseDTO[];
   unresolvedResitCodes: string[];
+  unresolvedCarryOvers: UnresolvedCarryOverRef[];
 }
 
 function toDateKeyOrNull(value: Date | string | null | undefined): string | null {
@@ -656,6 +671,300 @@ export async function deleteEnrolledCourse(
   return { deleted: false, sync: null };
 }
 
+export type MoveCourseSemesterOutcome =
+  | {
+      ok: true;
+      course: EnrolledCourseDTO;
+      previousSemester: SemesterName;
+      targetSemester: SemesterName;
+      syncResets: SyncResetOutcome[];
+    }
+  | {
+      ok: false;
+      code: 'NOT_FOUND' | 'SAME_SEMESTER' | 'DUPLICATE_COURSE';
+      error: string;
+    };
+
+/**
+ * Safely moves an enrolled course (e.g. a Carry-over) between First Semester and
+ * Second Semester of the SAME academic year. Rejects duplicates using
+ * punctuation/case-insensitive courseCodeMatchKey so a course is never duplicated.
+ */
+export async function moveEnrolledCourseSemester(
+  pool: pg.Pool,
+  studentId: string,
+  courseId: string,
+  targetSemester: SemesterName,
+): Promise<MoveCourseSemesterOutcome> {
+  const client = await pool.connect();
+  let movedRow: EnrolledCourseRow | null = null;
+  let previousSemester: SemesterName | null = null;
+
+  try {
+    await client.query('BEGIN');
+    const existingRes = await client.query<EnrolledCourseRow>(
+      `SELECT * FROM enrolled_courses WHERE id = $1 AND student_id = $2 FOR UPDATE`,
+      [courseId, studentId],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      await client.query('ROLLBACK');
+      return { ok: false, code: 'NOT_FOUND', error: 'Enrolled course not found.' };
+    }
+
+    previousSemester = existing.semester;
+    if (existing.semester === targetSemester) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'SAME_SEMESTER',
+        error: `${existing.course_code} is already in ${targetSemester}.`,
+      };
+    }
+
+    // Prevent duplicates in target semester using punctuation/case-insensitive key
+    const targetSiblings = await client.query<{ id: string; course_code: string }>(
+      `SELECT id, course_code
+       FROM enrolled_courses
+       WHERE student_id = $1 AND academic_year = $2 AND semester = $3`,
+      [studentId, existing.academic_year, targetSemester],
+    );
+    const moveKey = courseCodeMatchKey(existing.course_code);
+    const dup = targetSiblings.rows.find((r) => courseCodeMatchKey(r.course_code) === moveKey);
+    if (dup) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'DUPLICATE_COURSE',
+        error: `${existing.course_code} is already registered in ${existing.academic_year} · ${targetSemester}.`,
+      };
+    }
+
+    const updRes = await client.query<EnrolledCourseRow>(
+      `UPDATE enrolled_courses
+       SET semester = $3,
+           updated_at = NOW()
+       WHERE id = $1 AND student_id = $2
+       RETURNING *`,
+      [courseId, studentId, targetSemester],
+    );
+    movedRow = updRes.rows[0];
+
+    if (existing.enrollment_type === 'carry_over') {
+      await client.query(
+        `UPDATE resit_statuses
+         SET target_semester = $3,
+             updated_at = NOW()
+         WHERE student_id = $1 AND UPPER(course_code) = UPPER($2)`,
+        [studentId, existing.course_code, targetSemester],
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const syncResets: SyncResetOutcome[] = [];
+  if (movedRow && previousSemester) {
+    const rmOutcome = await removeUngradedSyncedCourse(
+      pool,
+      studentId,
+      movedRow.academic_year,
+      previousSemester,
+      movedRow.course_code,
+    );
+    if (rmOutcome.wasVerified && rmOutcome.resultId) {
+      syncResets.push({
+        resultId: rmOutcome.resultId,
+        wasVerified: true,
+        reason: 'course_deleted',
+      });
+    }
+    if (!movedRow.is_upcoming_preview) {
+      const addOutcome = await syncEnrolledCoursesToResult(
+        pool,
+        studentId,
+        movedRow.academic_year,
+        movedRow.semester,
+      );
+      if (addOutcome.wasVerified && addOutcome.resultId) {
+        syncResets.push({
+          resultId: addOutcome.resultId,
+          wasVerified: true,
+          reason: addOutcome.reason,
+        });
+      }
+    }
+  }
+
+  const signals = await fetchCourseRiskSignals(pool, studentId);
+  return {
+    ok: true,
+    course: mapCourseRow(movedRow!, signals),
+    previousSemester: previousSemester!,
+    targetSemester,
+    syncResets,
+  };
+}
+
+/**
+ * Finds every verified failed course (latest verified attempt does not earn credit,
+ * from EITHER First or Second Semester) and auto-adds it to First Semester of the
+ * next academic year labelled "carry_over". Never duplicates a course already in
+ * either semester of that target academic year.
+ */
+export async function autoAddCarryOversForNextYear(
+  pool: pg.Pool,
+  studentId: string,
+  actorUserId: string,
+): Promise<{ added: CarryOverPlacementPlan[] }> {
+  const [verifiedRes, enrolledRes] = await Promise.all([
+    pool.query<{
+      academic_year: string;
+      semester: string;
+      result_kind: string;
+      course_code: string;
+      course_name: string;
+      credit_value: string;
+      exam_mark: string | null;
+      mark: string | null;
+      grade: string;
+      grade_earns_credit: Record<string, unknown> | null;
+    }>(
+      `SELECT r.academic_year, r.semester, r.result_kind,
+              g.course_code, g.course_name, g.credit_value,
+              g.exam_mark, g.mark, g.grade,
+              COALESCE(assigned_g.grade_earns_credit, snap_g.grade_earns_credit) AS grade_earns_credit
+       FROM academic_results r
+       JOIN result_grades g ON g.result_id = r.id
+       LEFT JOIN grading_scales snap_g ON snap_g.id = r.grading_scale_id
+       LEFT JOIN student_grading_scales sgs ON sgs.student_id = r.student_id
+       LEFT JOIN grading_scales assigned_g ON assigned_g.id = sgs.grading_scale_id
+       WHERE r.student_id = $1 AND r.deleted_at IS NULL AND r.status = 'verified'
+       ORDER BY r.academic_year ASC,
+                CASE
+                  WHEN LOWER(r.semester) LIKE '%first%' OR LOWER(r.semester) LIKE '%1%' THEN 1
+                  WHEN LOWER(r.semester) LIKE '%second%' OR LOWER(r.semester) LIKE '%2%' THEN 2
+                  ELSE 3
+                END ASC,
+                CASE WHEN r.result_kind = 'resit' THEN 1 ELSE 0 END ASC,
+                r.created_at ASC,
+                g.sort_order ASC`,
+      [studentId],
+    ),
+    pool.query<{
+      academic_year: string;
+      semester: string;
+      course_code: string;
+    }>(
+      `SELECT academic_year, semester, course_code
+       FROM enrolled_courses
+       WHERE student_id = $1`,
+      [studentId],
+    ),
+  ]);
+
+  // Keep only the latest verified attempt per course key (passed resit clears earlier failure)
+  const latestByKey = new Map<
+    string,
+    {
+      academicYear: string;
+      semester: string;
+      courseCode: string;
+      courseName: string;
+      creditValue: number;
+      earnsCredit: boolean;
+    }
+  >();
+
+  for (const row of verifiedRes.rows) {
+    if (row.grade.trim() === '' && row.exam_mark === null && row.mark === null) {
+      continue;
+    }
+    const key = courseCodeMatchKey(row.course_code);
+    if (!key) continue;
+    const gradeKey = row.grade.trim().toUpperCase();
+    const map = row.grade_earns_credit ?? {};
+    const explicit = typeof map[gradeKey] === 'boolean' ? (map[gradeKey] as boolean) : null;
+    const fallbackPass = !['F', 'FAIL', 'D', 'D+', 'E'].includes(gradeKey);
+    const earnsCredit = explicit ?? fallbackPass;
+
+    latestByKey.set(key, {
+      academicYear: row.academic_year,
+      semester: row.semester,
+      courseCode: row.course_code,
+      courseName: row.course_name,
+      creditValue: Number(row.credit_value) || 0,
+      earnsCredit,
+    });
+  }
+
+  const failedCandidates: CarryOverCandidate[] = [];
+  for (const entry of latestByKey.values()) {
+    if (entry.earnsCredit) continue;
+    failedCandidates.push({
+      courseCode: entry.courseCode,
+      courseName: entry.courseName,
+      creditValue: entry.creditValue,
+      originAcademicYear: entry.academicYear,
+      originSemester: entry.semester,
+    });
+  }
+
+  if (failedCandidates.length === 0) {
+    return { added: [] };
+  }
+
+  const plans = planCarryOverAutoAdd(
+    failedCandidates,
+    enrolledRes.rows.map((e) => ({
+      academicYear: e.academic_year,
+      semester: e.semester,
+      courseCode: e.course_code,
+    })),
+  );
+
+  const added: CarryOverPlacementPlan[] = [];
+  for (const plan of plans) {
+    const ins = await pool.query<{ id: string }>(
+      `INSERT INTO enrolled_courses (
+         id, student_id, academic_year, semester, course_code, course_name,
+         credit_value, enrollment_type, origin_semester_label, source, is_upcoming_preview, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'carry_over', $8, 'manual', FALSE, NOW())
+       ON CONFLICT (student_id, academic_year, semester, course_code) DO NOTHING
+       RETURNING id`,
+      [
+        crypto.randomUUID(),
+        studentId,
+        plan.targetAcademicYear,
+        plan.targetSemester,
+        plan.courseCode,
+        plan.courseName,
+        plan.creditValue,
+        plan.originSemesterLabel,
+      ],
+    );
+    if ((ins.rowCount ?? 0) > 0) {
+      added.push(plan);
+      await pool.query(
+        `INSERT INTO resit_statuses (student_id, course_code, status, kind, target_semester, updated_by, updated_at)
+         VALUES ($1, $2, 'pending', 'carry_over', $3, $4, NOW())
+         ON CONFLICT (student_id, course_code)
+         DO UPDATE SET kind = 'carry_over',
+                       target_semester = COALESCE(resit_statuses.target_semester, EXCLUDED.target_semester),
+                       updated_at = NOW()`,
+        [studentId, plan.courseCode, plan.targetSemester, actorUserId],
+      );
+    }
+  }
+
+  return { added };
+}
+
 export async function updateCourseCaMark(
   pool: pg.Pool,
   studentId: string,
@@ -848,7 +1157,14 @@ export async function getStudentAttemptHistory(
        LEFT JOIN student_grading_scales sgs ON sgs.student_id = r.student_id
        LEFT JOIN grading_scales assigned_g ON assigned_g.id = sgs.grading_scale_id
        WHERE r.student_id = $1 AND r.deleted_at IS NULL AND r.status = 'verified'
-       ORDER BY r.created_at ASC, g.sort_order ASC`,
+       ORDER BY r.academic_year ASC,
+                CASE
+                  WHEN LOWER(r.semester) LIKE '%first%' OR LOWER(r.semester) LIKE '%1%' THEN 1
+                  WHEN LOWER(r.semester) LIKE '%second%' OR LOWER(r.semester) LIKE '%2%' THEN 2
+                  ELSE 3
+                END ASC,
+                CASE WHEN r.result_kind = 'resit' THEN 1 ELSE 0 END ASC,
+                r.created_at ASC, g.sort_order ASC`,
       [studentId],
     ),
     pool.query<EnrolledCourseRow>(
@@ -954,6 +1270,20 @@ export async function getPlannerActiveCourseScope(
     .filter((g) => !g.isResolved)
     .map((g) => g.courseCode);
 
+  const unresolvedCarryOvers: UnresolvedCarryOverRef[] = attemptHistory
+    .filter((g) => !g.isResolved)
+    .map((g) => {
+      const originEntry = g.attempts.find((a) => a.earnsCredit === false) ?? g.attempts[0];
+      return {
+        courseCode: g.courseCode,
+        courseName: g.courseName,
+        creditValue: g.creditValue,
+        kind: g.kind,
+        originSemesterLabel: originEntry?.semesterLabel ?? g.latestSemesterLabel,
+        targetSemester: g.targetSemester,
+      };
+    });
+
   const activeTermLabel =
     profile.academicYear && profile.semester
       ? `${profile.academicYear} · ${profile.semester}`
@@ -968,6 +1298,7 @@ export async function getPlannerActiveCourseScope(
     courses: activeTermCourses,
     previewCourses,
     unresolvedResitCodes,
+    unresolvedCarryOvers,
   };
 }
 

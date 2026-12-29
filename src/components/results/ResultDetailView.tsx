@@ -387,6 +387,12 @@ export function ResultDetailView({
       const res = await apiRequest<{
         result: AcademicResultDetail;
         resitImpact?: ResitVerifyImpact;
+        autoAddedCarryOvers?: Array<{
+          courseCode: string;
+          courseName: string;
+          targetAcademicYear: string;
+          targetSemester: string;
+        }>;
       }>(
         `/api/results/${result.id}/verify`,
         {
@@ -400,6 +406,12 @@ export function ResultDetailView({
       setResult(res.result);
       setConfirmVerifyDuplicates(false);
       setConfirmVerifyUnmatchedResits(false);
+      const carryNote =
+        res.autoAddedCarryOvers && res.autoAddedCarryOvers.length > 0
+          ? ` Auto-added as Carry-over for next year: ${res.autoAddedCarryOvers
+              .map((c) => `${c.courseCode} (${c.targetAcademicYear} · ${c.targetSemester})`)
+              .join(', ')}.`
+          : '';
       if (res.resitImpact) {
         const imp = res.resitImpact;
         const policyLabel =
@@ -415,10 +427,10 @@ export function ResultDetailView({
         const openText =
           imp.stillOpenCourses.length > 0 ? ` Still open: ${imp.stillOpenCourses.join(', ')}.` : '';
         setFeedback(
-          `Resit verified. Cumulative GPA: ${beforeText} → ${afterText}${deltaText} (${policyLabel}).${clearedText}${openText}`,
+          `Resit verified. Cumulative GPA: ${beforeText} → ${afterText}${deltaText} (${policyLabel}).${clearedText}${openText}${carryNote}`,
         );
       } else {
-        setFeedback('Grades verified and marked official.');
+        setFeedback(`Grades verified and marked official.${carryNote}`);
       }
       onChanged();
     } catch (err) {

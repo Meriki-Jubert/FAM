@@ -676,6 +676,70 @@ async function getRecent7DaysStudyLoad(
     .sort((a, b) => a.planDate.localeCompare(b.planDate));
 }
 
+async function getCurrentWeekCarryOverSessionCounts(
+  pool: pg.Pool,
+  studentId: string,
+  nowMs: number,
+): Promise<Map<string, number>> {
+  const todayKey = formatDoualaDateKey(nowMs);
+  const parts = getDoualaDateParts(nowMs);
+  // Mon=0..Sun=6 offset from Monday of the current week in Africa/Douala
+  const daysSinceMonday = (parts.dayOfWeek + 6) % 7;
+  const weekStartDate = new Date(Date.UTC(parts.year, parts.month - 1, parts.day - daysSinceMonday));
+  const weekStartKey = `${weekStartDate.getUTCFullYear()}-${String(weekStartDate.getUTCMonth() + 1).padStart(2, '0')}-${String(weekStartDate.getUTCDate()).padStart(2, '0')}`;
+  const weekStartMs = getDoualaDayBounds(nowMs).startMs - daysSinceMonday * 24 * 60 * 60 * 1000;
+
+  const [focusRes, planRes] = await Promise.all([
+    pool.query<{ course_code: string; started_at: Date }>(
+      `SELECT UPPER(course_code) AS course_code, started_at
+       FROM focus_sessions
+       WHERE student_id = $1
+         AND deleted_at IS NULL
+         AND duration_seconds >= 600
+         AND started_at >= $2`,
+      [studentId, new Date(weekStartMs)],
+    ),
+    pool.query<{ course_code: string; plan_date: Date | string }>(
+      `SELECT UPPER(i.course_code) AS course_code, p.plan_date
+       FROM planner_plan_items i
+       JOIN planner_day_plans p ON p.id = i.plan_id
+       WHERE i.student_id = $1
+         AND i.item_type = 'study'
+         AND i.course_code IS NOT NULL
+         AND i.status IN ('accepted', 'completed')
+         AND p.plan_date >= $2::date
+         AND p.plan_date < $3::date`,
+      [studentId, weekStartKey, todayKey],
+    ),
+  ]);
+
+  // Count distinct days studied/scheduled this week per course code
+  const daysByCourse = new Map<string, Set<string>>();
+  for (const r of focusRes.rows) {
+    const code = (r.course_code ?? '').trim().toUpperCase();
+    if (!code) continue;
+    const dk = formatDoualaDateKey(r.started_at.getTime());
+    if (dk === todayKey) continue;
+    const set = daysByCourse.get(code) ?? new Set<string>();
+    set.add(dk);
+    daysByCourse.set(code, set);
+  }
+  for (const r of planRes.rows) {
+    const code = (r.course_code ?? '').trim().toUpperCase();
+    if (!code) continue;
+    const dk = toDateKey(r.plan_date);
+    const set = daysByCourse.get(code) ?? new Set<string>();
+    set.add(dk);
+    daysByCourse.set(code, set);
+  }
+
+  const counts = new Map<string, number>();
+  for (const [code, days] of daysByCourse.entries()) {
+    counts.set(code, days.size);
+  }
+  return counts;
+}
+
 async function getSavedPlanForDate(
   pool: pg.Pool,
   studentId: string,
@@ -785,10 +849,11 @@ async function buildCourseInputsForStudent(
   courseOptions: Array<{ courseCode: string; courseName: string; creditValue: number }>;
   academicContext: NonNullable<StudentPlannerViewDTO['academicContext']>;
 }> {
-  const [focusReport, gpaReport, scope] = await Promise.all([
+  const [focusReport, gpaReport, scope, weeklyCarryCounts] = await Promise.all([
     getStudentFocusReport(pool, studentId, nowMs),
     getStudentGpaReport(pool, studentId),
     getPlannerActiveCourseScope(pool, studentId, nowMs),
+    getCurrentWeekCarryOverSessionCounts(pool, studentId, nowMs),
   ]);
 
   const weakCodes = new Set<string>();
@@ -835,6 +900,7 @@ async function buildCourseInputsForStudent(
       const resit = resitMap.get(code);
       const isResitOrCo = ec.enrollmentType === 'resit' || ec.enrollmentType === 'carry_over' || Boolean(resit && resit.status !== 'passed');
       const caPct = ec.caMark !== null && ec.caMaxMark > 0 ? Math.round((ec.caMark / ec.caMaxMark) * 100) : null;
+      const isCarryOver = ec.enrollmentType === 'carry_over';
       byCode.set(code, {
         courseCode: code,
         courseName: ec.courseName,
@@ -847,11 +913,44 @@ async function buildCourseInputsForStudent(
         resitStatus: resit?.status ?? (isResitOrCo ? 'registered' : null),
         missingWeeklyHours: sug ? Math.max(0, sug.suggestedHours - sug.currentWeekHours) : Math.max(1, ec.creditValue * 0.5),
         excluded: false,
+        isCarryOver,
+        isActiveThisYear: true,
+        weeklyCarryOverSessions: weeklyCarryCounts.get(code) ?? 0,
       });
       optionsByCode.set(code, {
         courseCode: code,
         courseName: ec.courseName,
         creditValue: ec.creditValue,
+      });
+    }
+
+    // Surface unresolved carry-overs that are NOT currently enrolled this term as light 1–2×/week
+    // lower-priority review sessions (never duplicating courses already in byCode).
+    for (const co of scope.unresolvedCarryOvers ?? []) {
+      const code = co.courseCode.trim().toUpperCase();
+      if (!code || byCode.has(code)) continue;
+      const resit = resitMap.get(code);
+      if (resit && resit.status === 'passed') continue;
+      byCode.set(code, {
+        courseCode: code,
+        courseName: co.courseName,
+        creditValue: co.creditValue,
+        grade: null,
+        percentMark: null,
+        earnsCredit: false,
+        isWeak: false,
+        isResit: true,
+        resitStatus: resit?.status ?? 'pending',
+        missingWeeklyHours: 0,
+        excluded: false,
+        isCarryOver: true,
+        isActiveThisYear: false,
+        weeklyCarryOverSessions: weeklyCarryCounts.get(code) ?? 0,
+      });
+      optionsByCode.set(code, {
+        courseCode: code,
+        courseName: co.courseName,
+        creditValue: co.creditValue,
       });
     }
 
@@ -874,6 +973,9 @@ async function buildCourseInputsForStudent(
             resitStatus: resit.status,
             missingWeeklyHours: sug ? Math.max(0, sug.suggestedHours - sug.currentWeekHours) : 2,
             excluded: false,
+            isCarryOver: true,
+            isActiveThisYear: false,
+            weeklyCarryOverSessions: weeklyCarryCounts.get(code) ?? 0,
           });
           optionsByCode.set(code, {
             courseCode: code,
@@ -894,6 +996,10 @@ async function buildCourseInputsForStudent(
       const missingWeeklyHours = sug
         ? Math.max(0, sug.suggestedHours - sug.currentWeekHours)
         : 0;
+      const isUnresolved = Boolean(resit && resit.status !== 'passed');
+      const isCarryRef = (scope.unresolvedCarryOvers ?? []).some(
+        (co) => co.courseCode.trim().toUpperCase() === code && co.kind === 'carry_over',
+      );
       return {
         courseCode: code,
         courseName: c.courseName,
@@ -902,10 +1008,13 @@ async function buildCourseInputsForStudent(
         percentMark: c.percentMark,
         earnsCredit: c.earnsCredit,
         isWeak: weakCodes.has(code) || Boolean(sug?.isWeak),
-        isResit: Boolean(resit && resit.status !== 'passed'),
+        isResit: isUnresolved,
         resitStatus: resit?.status ?? null,
         missingWeeklyHours,
         excluded: c.excluded,
+        isCarryOver: isCarryRef,
+        isActiveThisYear: !isCarryRef,
+        weeklyCarryOverSessions: weeklyCarryCounts.get(code) ?? 0,
       };
     });
 

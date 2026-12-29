@@ -170,6 +170,8 @@ export function AcademicsPanel({
   const [savingCa, setSavingCa] = useState(false);
   const [caHistoryOpenId, setCaHistoryOpenId] = useState<string | null>(null);
   const [caHistoryMap, setCaHistoryMap] = useState<Record<string, CourseCaHistoryEntryDTO[]>>({});
+  const [movingCourseId, setMovingCourseId] = useState<string | null>(null);
+  const [syncingCarryOvers, setSyncingCarryOvers] = useState(false);
 
   // Registration PDF upload
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -474,6 +476,77 @@ export function AcademicsPanel({
         tone: 'error',
         text: err instanceof ApiError ? err.message : 'Could not remove course.',
       });
+    }
+  };
+
+  const handleMoveCourseSemester = async (course: EnrolledCourseDTO) => {
+    if (!selectedStudentId) return;
+    const targetSemester: SemesterName =
+      course.semester === 'First Semester' ? 'Second Semester' : 'First Semester';
+    setMovingCourseId(course.id);
+    setNotice(null);
+    try {
+      await apiRequest(
+        `/api/academics/students/${selectedStudentId}/courses/${course.id}/move-semester`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ targetSemester }),
+        },
+      );
+      setOutlook(null);
+      onYearsUpdated?.();
+      await loadAcademicsData(selectedStudentId);
+      setNotice({
+        tone: 'success',
+        text: `Moved ${course.courseCode} to ${course.academicYear} · ${targetSemester}.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not move course semester.',
+      });
+    } finally {
+      setMovingCourseId(null);
+    }
+  };
+
+  const handleSyncCarryOvers = async () => {
+    if (!selectedStudentId) return;
+    setSyncingCarryOvers(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{
+        added: Array<{
+          courseCode: string;
+          targetAcademicYear: string;
+          targetSemester: string;
+        }>;
+      }>(`/api/academics/students/${selectedStudentId}/carry-overs/sync`, {
+        method: 'POST',
+      });
+      if (res.added.length === 0) {
+        setNotice({
+          tone: 'success',
+          text: 'All failed verified courses are already placed as carry-overs for next year (no duplicates added).',
+        });
+      } else {
+        const list = res.added
+          .map((a) => `${a.courseCode} → ${a.targetAcademicYear} · ${a.targetSemester}`)
+          .join(', ');
+        setNotice({
+          tone: 'success',
+          text: `Added ${res.added.length} carry-over${res.added.length === 1 ? '' : 's'}: ${list}.`,
+        });
+        onYearsUpdated?.();
+        await loadAcademicsData(selectedStudentId);
+      }
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not sync carry-overs.',
+      });
+    } finally {
+      setSyncingCarryOvers(false);
     }
   };
 
@@ -1333,6 +1406,15 @@ export function AcademicsPanel({
                     <FileUp className="h-4 w-4" aria-hidden="true" />
                     {pdfLoading ? 'Reading PDF...' : 'Upload Form B PDF'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={syncingCarryOvers}
+                    onClick={() => void handleSyncCarryOvers()}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${syncingCarryOvers ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    {syncingCarryOvers ? 'Syncing...' : 'Sync carry-overs'}
+                  </button>
                 </div>
               )}
 
@@ -1576,8 +1658,13 @@ export function AcademicsPanel({
                                 {course.creditValue} cr
                               </span>
                               {course.enrollmentType !== 'regular' && (
-                                <span className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
                                   {enrollmentTypeLabel(course.enrollmentType)}
+                                </span>
+                              )}
+                              {course.originSemesterLabel && course.enrollmentType !== 'regular' && (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  from {course.originSemesterLabel}
                                 </span>
                               )}
                             </div>
@@ -1600,6 +1687,20 @@ export function AcademicsPanel({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {canEdit && course.enrollmentType === 'carry_over' && (
+                              <button
+                                type="button"
+                                disabled={movingCourseId === course.id}
+                                onClick={() => void handleMoveCourseSemester(course)}
+                                className="min-h-[38px] rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-900/50"
+                              >
+                                {movingCourseId === course.id
+                                  ? 'Moving...'
+                                  : course.semester === 'First Semester'
+                                    ? 'Move to Second Semester'
+                                    : 'Move to First Semester'}
+                              </button>
+                            )}
                             {canEdit && (
                               <button
                                 type="button"

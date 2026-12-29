@@ -3,6 +3,13 @@
  * Zero DB, zero network, zero AI. Timezone: Africa/Douala (UTC+1).
  */
 
+import {
+  CARRY_OVER_EXAM_URGENT_DAYS,
+  CARRY_OVER_LIGHT_BLOCK_MAX_MINUTES,
+  CARRY_OVER_LIGHT_PRIORITY_SCORE,
+  shouldIncludeCarryOverToday,
+} from '../academics/carryOver.js';
+
 export type EnergyLevel = 'low' | 'ok' | 'high';
 export type DayType = 'school_day' | 'free_day' | 'weekend' | 'holiday';
 export type SessionPeriod = 'morning' | 'afternoon' | 'night';
@@ -120,6 +127,9 @@ export interface PlannerCourseInput {
   resitStatus: 'pending' | 'registered' | 'passed' | null;
   missingWeeklyHours: number;
   excluded: boolean;
+  isCarryOver?: boolean;
+  isActiveThisYear?: boolean;
+  weeklyCarryOverSessions?: number;
 }
 
 export interface DismissalStat {
@@ -192,6 +202,8 @@ export interface RankedCourseCandidate {
   nearestDeadlineDays: number | null;
   nearestExamDays: number | null;
   isResitActive: boolean;
+  isCarryOverLight?: boolean;
+  weeklyCarryOverSessions?: number;
   missingWeeklyHours: number;
   suppressed: boolean;
   dismissedCount: number;
@@ -741,37 +753,53 @@ export function rankCourseCandidates(options: {
       }
     }
 
-    const isResitActive = course.isResit && course.resitStatus !== 'passed';
-    if (isResitActive) {
-      score += 36;
-      reasons.push(course.resitStatus === 'registered' ? 'Resit registered' : 'Resit pending');
-    }
+    const hasUrgentExam =
+      nearestExamDays !== null && nearestExamDays <= CARRY_OVER_EXAM_URGENT_DAYS;
+    const isCarryOverLight = Boolean(
+      course.isCarryOver && course.isActiveThisYear === false && !hasUrgentExam,
+    );
 
-    if (course.isWeak || course.earnsCredit === false) {
-      score += 28;
-      if (course.grade) {
-        reasons.push(`Weak grade (${course.grade})`);
-      } else {
-        reasons.push('Needs extra support');
+    const isResitActive = !isCarryOverLight && course.isResit && course.resitStatus !== 'passed';
+
+    if (isCarryOverLight) {
+      // Non-active carry-overs stay strictly lower priority than active current courses
+      // unless an exam is approaching soon (<= 14 days).
+      score = CARRY_OVER_LIGHT_PRIORITY_SCORE;
+      reasons.length = 0;
+      reasons.push('Carry-over · light 1–2×/week review');
+    } else {
+      if (isResitActive) {
+        score += 36;
+        reasons.push(course.resitStatus === 'registered' ? 'Resit registered' : 'Resit pending');
       }
-    }
 
-    if (course.creditValue > 0) {
-      const creditPts = Math.min(20, course.creditValue * 3);
-      score += creditPts;
-      reasons.push(`${course.creditValue} credit${course.creditValue === 1 ? '' : 's'}`);
-    }
+      if (course.isWeak || course.earnsCredit === false) {
+        score += 28;
+        if (course.grade) {
+          reasons.push(`Weak grade (${course.grade})`);
+        } else {
+          reasons.push('Needs extra support');
+        }
+      }
 
-    if (course.missingWeeklyHours > 0.1) {
-      const missingPts = Math.min(24, course.missingWeeklyHours * 6);
-      score += missingPts;
-      const rounded = Math.round(course.missingWeeklyHours * 10) / 10;
-      reasons.push(`${rounded}h missing this week`);
-    }
+      if (course.creditValue > 0) {
+        const creditPts = Math.min(20, course.creditValue * 3);
+        score += creditPts;
+        reasons.push(`${course.creditValue} credit${course.creditValue === 1 ? '' : 's'}`);
+      }
 
-    if (score === 0) {
-      score = 5;
-      reasons.push('Keep steady progress');
+      if (course.missingWeeklyHours > 0.1) {
+        const missingPts = Math.min(24, course.missingWeeklyHours * 6);
+        score += missingPts;
+        const rounded = Math.round(course.missingWeeklyHours * 10) / 10;
+        reasons.push(`${rounded}h missing this week`);
+      }
+
+      // Ensure active current courses always stay above light carry-over score (4)
+      if (score < 10) {
+        score = 10;
+        if (reasons.length === 0) reasons.push('Keep steady progress');
+      }
     }
 
     const stat = statByKey.get(`course:${course.courseCode}`);
@@ -782,8 +810,8 @@ export function rankCourseCandidates(options: {
 
     if (rawSuppressed && (hasUrgentDeadline || isResitActive)) {
       reasons.push('Included despite past dismissals (urgent)');
-    } else if (!suppressed && dismissedCount >= 2) {
-      score = Math.max(1, score - 25);
+    } else if (!suppressed && !isCarryOverLight && dismissedCount >= 2) {
+      score = Math.max(10, score - 25);
       reasons.push('Lowered after recent dismissals');
     }
 
@@ -797,6 +825,8 @@ export function rankCourseCandidates(options: {
       nearestDeadlineDays,
       nearestExamDays,
       isResitActive,
+      isCarryOverLight,
+      weeklyCarryOverSessions: course.weeklyCarryOverSessions ?? 0,
       missingWeeklyHours: course.missingWeeklyHours,
       suppressed,
       dismissedCount,
@@ -954,6 +984,12 @@ function buildSuggestedTopicForCourse(
     return {
       topic: `Prepare for ${activeDeadline.title}`,
       source: 'deadline',
+    };
+  }
+  if (candidate.isCarryOverLight) {
+    return {
+      topic: `Light recall on ${candidate.courseCode} carry-over fundamentals`,
+      source: 'carry_over',
     };
   }
   if (candidate.isResitActive) {
@@ -1128,7 +1164,22 @@ export function generateDailyStudyPlan(input: {
       acceptedCount: c.acceptedCount,
     }));
 
-  const eligibleCourses = ranked.filter((c) => !c.suppressed);
+  const planDayOfWeek = getDayOfWeekFromDateKey(checkin.planDate);
+  const isSpareTimeDay = !isSchoolDay && budgetMinutes >= 90;
+  const eligibleCourses = ranked.filter((c) => {
+    if (c.suppressed) return false;
+    if (c.isCarryOverLight) {
+      return shouldIncludeCarryOverToday({
+        dayOfWeek: planDayOfWeek,
+        courseCode: c.courseCode,
+        weeklyCarryOverSessions: c.weeklyCarryOverSessions ?? 0,
+        hasUrgentExam:
+          c.nearestExamDays !== null && c.nearestExamDays <= CARRY_OVER_EXAM_URGENT_DAYS,
+        isSpareTimeDay,
+      });
+    }
+    return true;
+  });
   const { activity: relaxActivity, suppressed: suppressedRelax } = pickRelaxActivity(
     adjustedSettings.relaxationActivities,
     input.dismissalStats,
@@ -1237,15 +1288,35 @@ export function generateDailyStudyPlan(input: {
       remainingBudget >= MIN_STUDY_BLOCK_MINUTES &&
       plannedStudyMinutes + MIN_STUDY_BLOCK_MINUTES <= capMinutes
     ) {
-      // Pick top course balancing urgency and diversity inside the session & day
-      let candidate = eligibleCourses[0];
+      // Pick top course balancing urgency, active-course priority, and diversity inside the session & day
+      let candidate: RankedCourseCandidate | null = null;
       let bestEff = -Infinity;
+      const activeAvailable = eligibleCourses.some((c) => {
+        if (c.isCarryOverLight) return false;
+        if (sessionCoursesUsed.size >= MAX_COURSES_PER_SESSION && !sessionCoursesUsed.has(c.courseCode)) {
+          return false;
+        }
+        return true;
+      });
+      const scheduledActiveCount = Array.from(dailyUsageCount.entries()).reduce((sum, [code, cnt]) => {
+        const match = eligibleCourses.find((e) => e.courseCode === code);
+        return match && !match.isCarryOverLight ? sum + cnt : sum;
+      }, 0);
+
       for (const c of eligibleCourses) {
         // Respect max 3 distinct courses per session
         if (sessionCoursesUsed.size >= MAX_COURSES_PER_SESSION && !sessionCoursesUsed.has(c.courseCode)) {
           continue;
         }
         const dailyUsed = dailyUsageCount.get(c.courseCode) ?? 0;
+        // Cap non-active carry-overs at 1 short review block per day
+        if (c.isCarryOverLight && dailyUsed >= 1) {
+          continue;
+        }
+        // Always schedule at least one current active course before a light carry-over (if any exist)
+        if (c.isCarryOverLight && activeAvailable && scheduledActiveCount === 0 && !isSpareTimeDay) {
+          continue;
+        }
         const inSession = sessionCoursesUsed.has(c.courseCode) ? 1 : 0;
         const penalty = dailyUsed * (c.hasUrgentDeadline ? 18 : 38) + inSession * 32;
         const eff = c.score - penalty;
@@ -1254,6 +1325,7 @@ export function generateDailyStudyPlan(input: {
           candidate = c;
         }
       }
+      if (!candidate) break;
 
       const desiredDuration = Math.min(
         chooseStudyBlockMinutes(
@@ -1262,6 +1334,7 @@ export function generateDailyStudyPlan(input: {
           adjustedSettings.preferredBlockMinutes,
         ),
         capMinutes - plannedStudyMinutes,
+        candidate.isCarryOverLight ? CARRY_OVER_LIGHT_BLOCK_MAX_MINUTES : MAX_STUDY_BLOCK_MINUTES,
       );
       if (desiredDuration < MIN_STUDY_BLOCK_MINUTES) break;
 

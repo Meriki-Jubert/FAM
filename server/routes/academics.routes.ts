@@ -25,12 +25,14 @@ import {
   upsertAcademicYearHistory,
 } from '../modules/academics/academicYearScope.js';
 import {
+  autoAddCarryOversForNextYear,
   autoMatchStudentResultDraft,
   deleteEnrolledCourse,
   extractRegistrationPdfDraft,
   getStudentAttemptHistory,
   listCourseCaHistory,
   listEnrolledCourses,
+  moveEnrolledCourseSemester,
   updateCourseCaMark,
   updateEnrolledCourse,
   upsertEnrolledCourse,
@@ -132,6 +134,10 @@ const enrolledCourseUpdateSchema = z.object({
   enrollmentType: z.enum(['regular', 'resit', 'carry_over']).optional(),
   originSemesterLabel: optionalNullableText(80),
   isUpcomingPreview: z.boolean().optional(),
+});
+
+const moveSemesterSchema = z.object({
+  targetSemester: z.enum(['First Semester', 'Second Semester']),
 });
 
 const caUpdateSchema = z.object({
@@ -529,6 +535,87 @@ export function createAcademicsRouter(
       });
     }
     res.status(200).json({ course: updated.course });
+  }));
+
+  // POST /api/academics/students/:studentId/courses/:courseId/move-semester
+  router.post('/students/:studentId/courses/:courseId/move-semester', asyncHandler(async (req, res) => {
+    const { studentId, courseId } = req.params;
+    if (!(await ensureStudentWrite(req, res, studentId))) return;
+    if (!uuidSchema.safeParse(courseId).success) {
+      res.status(400).json({ error: 'Invalid courseId.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = moveSemesterSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid target semester.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const outcome = await moveEnrolledCourseSemester(pool, studentId, courseId, parsed.data.targetSemester);
+    if (!outcome.ok) {
+      const status = outcome.code === 'NOT_FOUND' ? 404 : outcome.code === 'DUPLICATE_COURSE' ? 409 : 400;
+      res.status(status).json({ error: outcome.error, code: outcome.code });
+      return;
+    }
+    await recordAuditEvent(pool, {
+      actorUserId: req.auth!.user.id,
+      targetUserId: studentId,
+      action: 'academics.course_moved_semester',
+      outcome: 'success',
+      details: {
+        courseCode: outcome.course.courseCode,
+        academicYear: outcome.course.academicYear,
+        previousSemester: outcome.previousSemester,
+        targetSemester: outcome.targetSemester,
+        enrollmentType: outcome.course.enrollmentType,
+      },
+      ipAddress: getClientIp(req),
+      userAgent: getUserAgent(req),
+    });
+    for (const reset of outcome.syncResets) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: reset.resultId, reason: reset.reason ?? 'course_synced' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+    res.status(200).json({
+      course: outcome.course,
+      previousSemester: outcome.previousSemester,
+      targetSemester: outcome.targetSemester,
+    });
+  }));
+
+  // POST /api/academics/students/:studentId/carry-overs/sync
+  router.post('/students/:studentId/carry-overs/sync', asyncHandler(async (req, res) => {
+    const { studentId } = req.params;
+    if (!(await ensureStudentWrite(req, res, studentId))) return;
+    const { added } = await autoAddCarryOversForNextYear(pool, studentId, req.auth!.user.id);
+    if (added.length > 0) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'academics.carry_overs_synced',
+        outcome: 'success',
+        details: {
+          count: added.length,
+          courses: added.map((a) => ({
+            courseCode: a.courseCode,
+            targetAcademicYear: a.targetAcademicYear,
+            targetSemester: a.targetSemester,
+          })),
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+    res.status(200).json({ added });
   }));
 
   // DELETE /api/academics/students/:studentId/courses/:courseId

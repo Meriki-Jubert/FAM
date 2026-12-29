@@ -691,6 +691,8 @@ export function buildPiiFreeSchedulePromptPayload(input: AiPlannerScheduleInput)
       reasons: c.reasons.slice(0, 3),
       nearestExamDays: c.nearestExamDays,
       isResit: c.isResitActive,
+      isCarryOverLight: Boolean(c.isCarryOverLight),
+      ...(c.isCarryOverLight ? { priorityHint: 'light_1_to_2_per_week_lower_priority' } : {}),
     })),
     upcomingDeadlines: input.deadlines
       .filter((d) => !d.isCompleted)
@@ -922,7 +924,7 @@ export async function orchestrateAiScheduleWithSingleRetry(options: {
     '4. NEVER overlap school hours (schoolHoursToday), meals, or commitmentsToday.',
     '5. NEVER start before wakeTime or finish after bedtime (supports past-midnight bedtimes like 00:30).',
     '6. Adapt load down if energy is "low", heavyDay is true, recent7DaysStudyMinutes shows consecutive heavy days, or sleep is short.',
-    '7. ONLY use courseCode values from eligibleCourses (or upcomingDeadlines). Give each block a concise suggestedTopic and short reason.',
+    '7. ONLY use courseCode values from eligibleCourses (or upcomingDeadlines). Give each block a concise suggestedTopic and short reason. For courses with isCarryOverLight=true (carry-overs not active this year), keep them strictly lower priority than current courses — at most one short (25-35 min) review session unless an exam is soon or there is spare time.',
     '8. Honor dismissalPreferences (avoid often-dismissed subjects unless urgent exam/resit) and studentInstruction if provided.',
     '9. Return ONLY raw JSON matching this exact example shape:',
     PLANNER_SCHEDULE_PROMPT_EXAMPLE,
