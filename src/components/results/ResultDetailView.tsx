@@ -31,6 +31,7 @@ import { ResultCommentsSection } from './ResultCommentsSection';
 interface ResultDetailViewProps {
   resultId: string;
   currentUser: User;
+  isPastYearView?: boolean;
   onBack: () => void;
   onChanged: () => void;
 }
@@ -38,6 +39,7 @@ interface ResultDetailViewProps {
 export function ResultDetailView({
   resultId,
   currentUser,
+  isPastYearView = false,
   onBack,
   onChanged,
 }: ResultDetailViewProps) {
@@ -188,7 +190,8 @@ export function ResultDetailView({
     result !== null &&
     currentUser.role === 'student' &&
     currentUser.id === result.studentId &&
-    result.deletedAt === null;
+    result.deletedAt === null &&
+    !isPastYearView;
 
   const isLetterScale = result?.gradingScaleType === 'letter';
   const letterOptions = result?.gradingScaleLetterGrades ?? [];
@@ -834,13 +837,20 @@ export function ResultDetailView({
               className={`inline-flex items-center gap-1.5 text-sm font-semibold ${
                 result.status === 'verified'
                   ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-amber-700 dark:text-amber-400'
+                  : result.awaitingResults
+                    ? 'text-slate-600 dark:text-slate-300'
+                    : 'text-amber-700 dark:text-amber-400'
               }`}
             >
               {result.status === 'verified' ? (
                 <>
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   <span>Verified</span>
+                </>
+              ) : result.awaitingResults ? (
+                <>
+                  <Clock className="h-4 w-4" aria-hidden="true" />
+                  <span>Awaiting results</span>
                 </>
               ) : (
                 <>
@@ -862,14 +872,21 @@ export function ResultDetailView({
                 <div className="flex flex-col items-start gap-1 sm:items-end">
                   <button
                     type="button"
-                    disabled={verifying || result.grades.length === 0 || hasDuplicateGrades}
+                    disabled={
+                      verifying ||
+                      result.grades.length === 0 ||
+                      hasDuplicateGrades ||
+                      result.awaitingResults
+                    }
                     onClick={() => void handleVerify()}
                     title={
                       result.grades.length === 0
                         ? 'Add at least one course grade before verifying'
-                        : hasDuplicateGrades
-                          ? 'Fix duplicate course codes before verifying'
-                          : undefined
+                        : result.awaitingResults
+                          ? 'Enter at least one exam mark, final mark, or grade (or upload a result PDF) before verifying'
+                          : hasDuplicateGrades
+                            ? 'Fix duplicate course codes before verifying'
+                            : undefined
                     }
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
                   >
@@ -879,6 +896,11 @@ export function ResultDetailView({
                   {hasDuplicateGrades && (
                     <span className="text-[11px] font-medium text-red-700 dark:text-red-400">
                       Remove duplicate course rows before verifying.
+                    </span>
+                  )}
+                  {!hasDuplicateGrades && result.awaitingResults && (
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Awaiting results — add marks, a grade, or a PDF before verifying.
                     </span>
                   )}
                 </div>
@@ -1871,6 +1893,7 @@ export function ResultDetailView({
         resultId={result.id}
         currentUser={currentUser}
         isDeleted={Boolean(result.deletedAt)}
+        isPastYearView={isPastYearView}
       />
 
       {/* Replace PDF Modal */}

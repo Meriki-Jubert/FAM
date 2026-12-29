@@ -8,12 +8,14 @@ interface ResultCommentsSectionProps {
   resultId: string;
   currentUser: User;
   isDeleted: boolean;
+  isPastYearView?: boolean;
 }
 
 export function ResultCommentsSection({
   resultId,
   currentUser,
   isDeleted,
+  isPastYearView = false,
 }: ResultCommentsSectionProps) {
   const [comments, setComments] = useState<ResultCommentDTO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,8 +29,8 @@ export function ResultCommentsSection({
   const [postingReply, setPostingReply] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
 
-  const canPostTopLevel = currentUser.role === 'parent' && !isDeleted;
-  const canReply = (currentUser.role === 'parent' || currentUser.role === 'student') && !isDeleted;
+  const canPostTopLevel = currentUser.role === 'parent' && !isDeleted && !isPastYearView;
+  const canReply = (currentUser.role === 'parent' || currentUser.role === 'student') && !isDeleted && !isPastYearView;
 
   const loadComments = useCallback(async () => {
     setLoading(true);
@@ -142,15 +144,17 @@ export function ResultCommentsSection({
           </h2>
         </div>
         <span className="text-xs text-slate-500 dark:text-slate-400">
-          {currentUser.role === 'parent'
-            ? isDeleted
-              ? 'Read-only (deleted result)'
-              : 'Audit logged'
-            : currentUser.role === 'student'
+          {isPastYearView
+            ? 'Read-only (past year)'
+            : currentUser.role === 'parent'
               ? isDeleted
-                ? 'Read-only'
-                : 'Reply to parent comments'
-              : 'Read-only'}
+                ? 'Read-only (deleted result)'
+                : 'Audit logged'
+              : currentUser.role === 'student'
+                ? isDeleted
+                  ? 'Read-only'
+                  : 'Reply to parent comments'
+                : 'Read-only'}
         </span>
       </div>
 

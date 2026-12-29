@@ -71,11 +71,19 @@ function defaultAcademicYearUi(): string {
 
 interface WrappedPanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
+  viewYear?: string;
   onOpenAcademics?: () => void;
 }
 
-export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps) {
+export function WrappedPanel({
+  currentUser,
+  isPastYearView = false,
+  viewYear,
+  onOpenAcademics,
+}: WrappedPanelProps) {
   const isAdmin = currentUser.role === 'admin';
+  const canManagePeriods = isAdmin && !isPastYearView;
   const isStudent = currentUser.role === 'student';
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
@@ -122,13 +130,14 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       setError(null);
       try {
         const params = new URLSearchParams();
+        const effectiveYear = opts?.academicYear ?? (isPastYearView && viewYear ? viewYear : undefined);
         if (!isStudent && opts?.studentId) params.set('studentId', opts.studentId);
         if (opts?.periodId) params.set('periodId', opts.periodId);
-        else if (opts?.academicYear) {
-          params.set('academicYear', opts.academicYear);
+        else if (effectiveYear) {
+          params.set('academicYear', effectiveYear);
           if (opts?.semester) params.set('semester', opts.semester);
         }
-        if (isAdmin && opts?.preview) params.set('preview', '1');
+        if (canManagePeriods && opts?.preview) params.set('preview', '1');
         const qs = params.toString();
         const data = await apiRequest<WrappedApiResponse>(`/api/wrapped${qs ? `?${qs}` : ''}`);
         setStudents(data.students);
@@ -138,7 +147,16 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
         setReport(data.report);
 
         const active = data.report?.period ?? null;
-        if (opts?.academicYear && opts?.semester && !active) {
+        if (isPastYearView && viewYear) {
+          setSelectedYear(normalizeYearUi(viewYear));
+          if (active) {
+            setSelectedSemester(canonicalSemUi(active.semesterName) ?? 'First Semester');
+            setSelectedPeriodId(active.id);
+          } else {
+            setSelectedSemester(opts?.semester ?? 'First Semester');
+            setSelectedPeriodId('');
+          }
+        } else if (opts?.academicYear && opts?.semester && !active) {
           setSelectedYear(normalizeYearUi(opts.academicYear));
           setSelectedSemester(opts.semester);
           setSelectedPeriodId('');
@@ -162,7 +180,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
         setLoading(false);
       }
     },
-    [isAdmin, isStudent],
+    [canManagePeriods, isPastYearView, isStudent, viewYear],
   );
 
   useEffect(() => {
@@ -417,22 +435,33 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
             </select>
           )}
 
-          {yearOptions.length > 0 && (
+          {isPastYearView && viewYear ? (
             <select
               aria-label="Select academic year"
-              value={selectedYear}
-              onChange={(e) => handleSelectYear(e.target.value)}
-              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              disabled
+              value={normalizeYearUi(viewYear)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-slate-100 px-3 text-sm font-medium text-slate-700 opacity-80 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
             >
-              {yearOptions.map((year) => (
-                <option key={year} value={year}>
-                  {year}
-                </option>
-              ))}
+              <option value={normalizeYearUi(viewYear)}>{normalizeYearUi(viewYear)}</option>
             </select>
+          ) : (
+            yearOptions.length > 0 && (
+              <select
+                aria-label="Select academic year"
+                value={selectedYear}
+                onChange={(e) => handleSelectYear(e.target.value)}
+                className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                {yearOptions.map((year) => (
+                  <option key={year} value={year}>
+                    {year}
+                  </option>
+                ))}
+              </select>
+            )
           )}
 
-          {yearOptions.length > 0 && (
+          {(yearOptions.length > 0 || (isPastYearView && Boolean(viewYear))) && (
             <select
               aria-label="Select semester"
               value={selectedSemester}
@@ -452,7 +481,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
             </select>
           )}
 
-          {isAdmin && selectedStudentId && (
+          {canManagePeriods && selectedStudentId && (
             <button
               type="button"
               onClick={() => openNewPeriodForm()}
@@ -501,7 +530,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       )}
 
       {/* Admin semester period editor */}
-      {isAdmin && showPeriodForm && (
+      {canManagePeriods && showPeriodForm && (
         <form
           onSubmit={(e) => void handleSubmitPeriod(e)}
           className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
@@ -619,7 +648,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       )}
 
       {/* Admin quick management strip for selected period */}
-      {isAdmin && activePeriod && (
+      {canManagePeriods && activePeriod && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="min-w-0 text-slate-700 dark:text-slate-300">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -717,14 +746,16 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       ) : periods.length === 0 && !selectedYear ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            No semester dates configured yet
+            {isPastYearView ? 'No records for this year' : 'No semester dates configured yet'}
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            {isAdmin
-              ? 'Use Add semester above to set the Academic Year, First/Second Semester, and start/end dates.'
-              : 'Set your Academic Year, Active Semester, and Term Start / End Dates in Academics (or ask the administrator).'}
+            {isPastYearView
+              ? `No Semester Wrapped records exist for ${viewYear ?? 'this academic year'}.`
+              : canManagePeriods
+                ? 'Use Add semester above to set the Academic Year, First/Second Semester, and start/end dates.'
+                : 'Set your Academic Year, Active Semester, and Term Start / End Dates in Academics (or ask the administrator).'}
           </p>
-          {isStudent && onOpenAcademics && (
+          {isStudent && !isPastYearView && onOpenAcademics && (
             <button
               type="button"
               onClick={onOpenAcademics}
@@ -737,14 +768,18 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       ) : !report && selectedYear ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            No dates set for {selectedYear} · {selectedSemester}
+            {isPastYearView
+              ? 'No records for this year'
+              : `No dates set for ${selectedYear} · ${selectedSemester}`}
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            {isStudent
-              ? 'Switch Active Semester & set Term Start / End Dates in Academics, or ask the administrator, to unlock this semester.'
-              : 'Semester Wrapped unlocks strictly after a semester ends.'}
+            {isPastYearView
+              ? `No finished semester dates or highlights were recorded for ${selectedYear} · ${selectedSemester}.`
+              : isStudent
+                ? 'Switch Active Semester & set Term Start / End Dates in Academics, or ask the administrator, to unlock this semester.'
+                : 'Semester Wrapped unlocks strictly after a semester ends.'}
           </p>
-          {isAdmin && (
+          {canManagePeriods && (
             <button
               type="button"
               onClick={() => openNewPeriodForm(selectedYear, selectedSemester)}
@@ -754,7 +789,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
               Set dates for {selectedSemester}
             </button>
           )}
-          {isStudent && onOpenAcademics && (
+          {isStudent && !isPastYearView && onOpenAcademics && (
             <button
               type="button"
               onClick={onOpenAcademics}
@@ -779,7 +814,7 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
             </span>{' '}
             ({report.period.daysUntilUnlock} day{report.period.daysUntilUnlock === 1 ? '' : 's'} remaining, Africa/Douala).
           </p>
-          {isAdmin && (
+          {canManagePeriods && (
             <button
               type="button"
               onClick={() => {
@@ -800,7 +835,9 @@ export function WrappedPanel({ currentUser, onOpenAcademics }: WrappedPanelProps
       ) : report && !report.hasAnyData ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            No highlights for {report.period.academicYear ?? ''} {report.period.semesterName ?? report.period.label}
+            {isPastYearView
+              ? 'No records for this year'
+              : `No highlights for ${report.period.academicYear ?? ''} ${report.period.semesterName ?? report.period.label}`}
           </p>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
             No focus sessions ({report.period.startDate} to {report.period.endDate}) or verified graded results matching this exact semester were found.

@@ -9,15 +9,25 @@ import {
   type createAuthMiddleware,
 } from '../middleware/auth.js';
 import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
+import {
   buildAcademicContext,
   getOrGenerateAcademicOutlook,
+  readAcademicOutlookReadOnly,
   type AcademicOutlookScope,
 } from '../modules/academics/academicContext.service.js';
+import {
+  getYearScopedAcademicProfile,
+  listStudentSelectableAcademicYears,
+  normalizeSelectableYear,
+  upsertAcademicYearHistory,
+} from '../modules/academics/academicYearScope.js';
 import {
   autoMatchStudentResultDraft,
   deleteEnrolledCourse,
   extractRegistrationPdfDraft,
-  getStudentAcademicProfile,
   getStudentAttemptHistory,
   listCourseCaHistory,
   listEnrolledCourses,
@@ -30,7 +40,6 @@ import {
 import type { SemesterName } from '../modules/academics/academicsEngine.js';
 import type { AiEnvConfig } from '../modules/ai/aiService.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
-import { syncAllResultCaMarksForStudent } from '../modules/results/results.service.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
@@ -155,6 +164,14 @@ const outlookRequestSchema = z.object({
   refresh: z.boolean().optional().default(false),
 });
 
+const yearHistoryPatchSchema = z.object({
+  institution: optionalNullableText(160),
+  faculty: optionalNullableText(160),
+  department: optionalNullableText(160),
+  programLevel: optionalNullableText(64),
+  specialization: optionalNullableText(160),
+});
+
 export function createAcademicsRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
@@ -162,6 +179,7 @@ export function createAcademicsRouter(
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool, { allowPaths: [/\/match-result$/] }));
 
   async function ensureStudentRead(
     req: Request,
@@ -244,12 +262,72 @@ export function createAcademicsRouter(
     res.status(200).json({ students });
   }));
 
+  // GET /api/academics/students/:studentId/years — 2015/2016..current selectable years + history
+  router.get('/students/:studentId/years', asyncHandler(async (req, res) => {
+    const { studentId } = req.params;
+    if (!(await ensureStudentRead(req, res, studentId))) return;
+    const summary = await listStudentSelectableAcademicYears(pool, studentId);
+    res.status(200).json(summary);
+  }));
+
+  // PUT /api/academics/students/:studentId/year-history/:academicYear — edit a year's level/department metadata
+  router.put('/students/:studentId/year-history/:academicYear', asyncHandler(async (req, res) => {
+    const { studentId, academicYear } = req.params;
+    if (!(await ensureStudentWrite(req, res, studentId))) return;
+    const parsed = yearHistoryPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid academic year details.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    try {
+      const record = await upsertAcademicYearHistory(
+        pool,
+        studentId,
+        academicYear,
+        req.auth!.user.id,
+        parsed.data,
+      );
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'academics.year_history_updated',
+        outcome: 'success',
+        details: {
+          academicYear: record.academicYear,
+          programLevel: record.programLevel,
+          department: record.department,
+        },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(200).json({ record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not update year history.',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+  }));
+
   // GET /api/academics/students/:studentId/profile
   router.get('/students/:studentId/profile', asyncHandler(async (req, res) => {
     const { studentId } = req.params;
     if (!(await ensureStudentRead(req, res, studentId))) return;
-    const profile = await getStudentAcademicProfile(pool, studentId);
-    res.status(200).json({ profile });
+    const viewYear = extractRequestedViewYear(req);
+    const scoped = await getYearScopedAcademicProfile(pool, studentId, viewYear);
+    const safeProfile =
+      req.auth!.user.role === 'parent'
+        ? { ...scoped.profile, academicGoals: null }
+        : scoped.profile;
+    res.status(200).json({
+      profile: safeProfile,
+      viewYear: scoped.viewYear,
+      currentAcademicYear: scoped.currentAcademicYear,
+      isPastYearView: scoped.isPastYearView,
+    });
   }));
 
   // PUT /api/academics/students/:studentId/profile
@@ -315,12 +393,13 @@ export function createAcademicsRouter(
     const { studentId } = req.params;
     if (!(await ensureStudentRead(req, res, studentId))) return;
 
-    const academicYear = typeof req.query.academicYear === 'string' ? req.query.academicYear : undefined;
+    const requestedViewYear = normalizeSelectableYear(extractRequestedViewYear(req));
+    const explicitYear = typeof req.query.academicYear === 'string' ? req.query.academicYear : undefined;
+    const academicYear = explicitYear ?? requestedViewYear ?? undefined;
     const semesterRaw = typeof req.query.semester === 'string' ? req.query.semester : undefined;
     const semester: SemesterName | undefined =
       semesterRaw === 'First Semester' || semesterRaw === 'Second Semester' ? semesterRaw : undefined;
 
-    await syncAllResultCaMarksForStudent(pool, studentId);
     const courses = await listEnrolledCourses(pool, studentId, { academicYear, semester });
     res.status(200).json({ courses });
   }));
@@ -339,7 +418,7 @@ export function createAcademicsRouter(
       return;
     }
 
-    const course = await upsertEnrolledCourse(pool, studentId, parsed.data);
+    const { course, sync } = await upsertEnrolledCourse(pool, studentId, parsed.data);
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
       targetUserId: studentId,
@@ -355,6 +434,18 @@ export function createAcademicsRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+
+    if (sync?.wasVerified && sync.resultId) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: sync.resultId, reason: sync.reason ?? 'course_synced' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
 
     res.status(201).json({ course });
   }));
@@ -373,7 +464,7 @@ export function createAcademicsRouter(
       return;
     }
 
-    const courses = await upsertEnrolledCoursesBatch(pool, studentId, parsed.data);
+    const { courses, syncResets } = await upsertEnrolledCoursesBatch(pool, studentId, parsed.data);
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
       targetUserId: studentId,
@@ -389,6 +480,18 @@ export function createAcademicsRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+
+    for (const reset of syncResets) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: reset.resultId, reason: reset.reason ?? 'course_synced' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
 
     res.status(201).json({ courses });
   }));
@@ -414,7 +517,18 @@ export function createAcademicsRouter(
       res.status(404).json({ error: 'Enrolled course not found.', code: 'NOT_FOUND' });
       return;
     }
-    res.status(200).json({ course: updated });
+    if (updated.sync?.wasVerified && updated.sync.resultId) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: updated.sync.resultId, reason: updated.sync.reason ?? 'course_synced' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
+    res.status(200).json({ course: updated.course });
   }));
 
   // DELETE /api/academics/students/:studentId/courses/:courseId
@@ -425,10 +539,21 @@ export function createAcademicsRouter(
       res.status(400).json({ error: 'Invalid courseId.', code: 'VALIDATION_ERROR' });
       return;
     }
-    const ok = await deleteEnrolledCourse(pool, studentId, courseId);
-    if (!ok) {
+    const outcome = await deleteEnrolledCourse(pool, studentId, courseId);
+    if (!outcome.deleted) {
       res.status(404).json({ error: 'Enrolled course not found.', code: 'NOT_FOUND' });
       return;
+    }
+    if (outcome.sync?.wasVerified && outcome.sync.resultId) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: outcome.sync.resultId, reason: outcome.sync.reason ?? 'course_deleted' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
     }
     res.status(200).json({ ok: true });
   }));
@@ -451,8 +576,8 @@ export function createAcademicsRouter(
     }
 
     try {
-      const course = await updateCourseCaMark(pool, studentId, courseId, req.auth!.user.id, parsed.data);
-      if (!course) {
+      const outcome = await updateCourseCaMark(pool, studentId, courseId, req.auth!.user.id, parsed.data);
+      if (!outcome) {
         res.status(404).json({ error: 'Enrolled course not found.', code: 'NOT_FOUND' });
         return;
       }
@@ -463,15 +588,27 @@ export function createAcademicsRouter(
         action: 'academics.ca_updated',
         outcome: 'success',
         details: {
-          courseCode: course.courseCode,
-          caMark: course.caMark,
-          caMaxMark: course.caMaxMark,
+          courseCode: outcome.course.courseCode,
+          caMark: outcome.course.caMark,
+          caMaxMark: outcome.course.caMaxMark,
         },
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
       });
 
-      res.status(200).json({ course });
+      if (outcome.sync?.wasVerified && outcome.sync.resultId) {
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: studentId,
+          action: 'result.unverified',
+          outcome: 'success',
+          details: { resultId: outcome.sync.resultId, reason: outcome.sync.reason ?? 'ca_synced' },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+      }
+
+      res.status(200).json({ course: outcome.course });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Could not update CA mark.',
@@ -582,7 +719,8 @@ export function createAcademicsRouter(
   router.get('/students/:studentId/attempt-history', asyncHandler(async (req, res) => {
     const { studentId } = req.params;
     if (!(await ensureStudentRead(req, res, studentId))) return;
-    const history = await getStudentAttemptHistory(pool, studentId);
+    const viewYear = extractRequestedViewYear(req);
+    const history = await getStudentAttemptHistory(pool, studentId, viewYear);
     res.status(200).json({ history });
   }));
 
@@ -600,7 +738,7 @@ export function createAcademicsRouter(
     });
   }));
 
-  // GET /api/academics/students/:studentId/ai-outlook
+  // GET /api/academics/students/:studentId/ai-outlook (strictly read-only; no DB writes)
   router.get('/students/:studentId/ai-outlook', asyncHandler(async (req, res) => {
     const { studentId } = req.params;
     if (!(await ensureStudentRead(req, res, studentId))) return;
@@ -620,12 +758,7 @@ export function createAcademicsRouter(
       scope = 'term_outlook';
     }
 
-    const outlook = await getOrGenerateAcademicOutlook(pool, aiEnv, {
-      studentId,
-      actorUserId: viewer.id,
-      scope,
-      forceRefresh: false,
-    });
+    const outlook = await readAcademicOutlookReadOnly(pool, studentId, scope);
     res.status(200).json({ outlook });
   }));
 

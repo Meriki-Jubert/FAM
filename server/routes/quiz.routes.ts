@@ -8,6 +8,7 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import { createReadOnlyYearGuard } from '../middleware/readOnlyYear.js';
 import {
   getAiAvailabilitySummary,
   getUserAiUsage,
@@ -53,6 +54,7 @@ export function createQuizRouter(
   router.use((req, res, next) => void requireAuth(req, res, next));
   // Strictly private to students — parents and admins receive 403
   router.use(requireRole(pool, 'student'));
+  router.use(createReadOnlyYearGuard(pool));
 
   // GET /api/quiz — attempts history, weak topics, available notes, AI status
   router.get('/', asyncHandler(async (req, res) => {

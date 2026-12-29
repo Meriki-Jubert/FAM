@@ -65,6 +65,8 @@ interface RoleDashboardProps {
   data: DashboardData | null;
   loading: boolean;
   error: string | null;
+  isPastYearView?: boolean;
+  viewYear?: string;
   onRetry: () => void;
   onNavigate?: (tab: 'academics' | 'results' | 'gpa' | 'focus' | 'league' | 'planner' | 'quiz' | 'wrapped' | 'tools' | 'ai' | 'ai-providers' | 'history' | 'scales' | 'users' | 'links' | 'audit' | 'backups') => void;
 }
@@ -73,6 +75,7 @@ export function RoleDashboard({
   data,
   loading,
   error,
+  isPastYearView = false,
   onRetry,
   onNavigate,
 }: RoleDashboardProps) {
@@ -287,17 +290,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('focus')}
-                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Focus Timer
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('focus')}
+                  className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Focus Timer
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('league')}
@@ -320,17 +325,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('planner')}
-                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Study Planner
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('planner')}
+                  className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Study Planner
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('wrapped')}
@@ -427,7 +434,7 @@ export function RoleDashboard({
             </div>
           ) : (
             <div className="space-y-4">
-              {(() => {
+              {!isPastYearView && (() => {
                 const activeStudiers = (data.childCards ?? []).filter(
                   (c) => c.liveStatus.status === 'studying',
                 );
@@ -452,6 +459,8 @@ export function RoleDashboard({
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {(data.childCards ?? []).map((card) => {
                   const studyBarPct = Math.min(100, Math.max(0, card.study.goalPercent));
+                  const cardPastYear = Boolean(isPastYearView || card.isPastYearView);
+                  const academicMeta = [card.programLevel, card.department].filter(Boolean).join(' · ');
                   return (
                     <article
                       key={card.studentId}
@@ -467,35 +476,47 @@ export function RoleDashboard({
                             {card.relationship ? ` · ${card.relationship}` : ''}
                             {!card.isActive ? ' · Disabled' : ''}
                           </p>
+                          {academicMeta && (
+                            <p className="mt-0.5 truncate text-xs font-medium text-slate-600 dark:text-slate-300">
+                              {academicMeta}
+                              {card.academicYear ? ` · ${card.academicYear}` : ''}
+                            </p>
+                          )}
                         </div>
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${
-                            card.liveStatus.status === 'studying'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : card.liveStatus.status === 'paused'
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
+                        {!cardPastYear ? (
                           <span
-                            className={`h-2 w-2 rounded-full ${
+                            className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${
                               card.liveStatus.status === 'studying'
-                                ? 'animate-pulse bg-emerald-500'
+                                ? 'text-emerald-700 dark:text-emerald-400'
                                 : card.liveStatus.status === 'paused'
-                                  ? 'bg-amber-500'
-                                  : 'bg-slate-300 dark:bg-slate-600'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-500 dark:text-slate-400'
                             }`}
-                            aria-hidden="true"
-                          />
-                          {card.liveStatus.status === 'studying'
-                            ? `Studying ${card.liveStatus.courseCode ?? ''}`.trim()
-                            : card.liveStatus.status === 'paused'
-                              ? 'Session paused'
-                              : 'Not studying'}
-                        </span>
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                card.liveStatus.status === 'studying'
+                                  ? 'animate-pulse bg-emerald-500'
+                                  : card.liveStatus.status === 'paused'
+                                    ? 'bg-amber-500'
+                                    : 'bg-slate-300 dark:bg-slate-600'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {card.liveStatus.status === 'studying'
+                              ? `Studying ${card.liveStatus.courseCode ?? ''}`.trim()
+                              : card.liveStatus.status === 'paused'
+                                ? 'Session paused'
+                                : 'Not studying'}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 font-mono text-xs font-medium text-amber-700 tabular-nums dark:text-amber-400">
+                            {card.academicYear ?? 'Archived'}
+                          </span>
+                        )}
                       </div>
 
-                      {card.liveStatus.status === 'studying' && (
+                      {!cardPastYear && card.liveStatus.status === 'studying' && (
                         <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                           Live: {card.liveStatus.courseName ?? card.liveStatus.courseCode ?? 'Course'} ·{' '}
                           <span className="font-mono tabular-nums">
@@ -686,17 +707,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('focus')}
-                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Study Hours
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('focus')}
+                  className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Study Hours
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('league')}
@@ -719,17 +742,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('planner')}
-                className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Study Planner
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('planner')}
+                  className="flex min-h-[56px] items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Study Planner
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('wrapped')}
@@ -794,17 +819,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('focus')}
-                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Focus Timer
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('focus')}
+                  className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <Timer className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Focus Timer
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('league')}
@@ -827,28 +854,32 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('planner')}
-                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Study Planner
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('quiz')}
-                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <HelpCircle className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  Quiz Room
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('planner')}
+                  className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <CalendarClock className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Study Planner
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('quiz')}
+                  className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <HelpCircle className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    Quiz Room
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('wrapped')}
@@ -871,17 +902,19 @@ export function RoleDashboard({
                 </span>
                 <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('ai')}
-                className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-                  <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
-                  AI Study Tutor
-                </span>
-                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              </button>
+              {!isPastYearView && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('ai')}
+                  className="flex min-h-[56px] w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-3 text-left transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-slate-900 dark:text-slate-100">
+                    <Sparkles className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                    AI Study Tutor
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
           <h2

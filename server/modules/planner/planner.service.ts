@@ -12,25 +12,38 @@ import type { EffectiveHolidayState } from '../academics/academicsEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
 import {
   generateDailyStudyPlan,
+  inferDayType,
+  normalizePlannerSettings,
+  parseTimeToMinutes,
+  validateEditedPlanItemTime,
+  type DayType,
   type DeadlineKind,
   type DismissalStat,
   type EnergyLevel,
   type FixedCommitment,
+  type MealWindow,
   type PlanItemStatus,
   type PlanItemType,
   type PlannerCheckinInput,
   type PlannerCourseInput,
   type PlannerDeadlineInput,
   type PlannerSettingsInput,
+  type RecentStudyDayLoad,
   type RelaxationActivity,
+  type SessionPeriod,
+  type SessionWindowMap,
   type SuppressedSuggestion,
+  type WeekdaySchoolHoursMap,
 } from './plannerEngine.js';
+import type { AiEnvConfig } from '../ai/aiService.js';
+import { generateAiSessionPlanOrFallback } from '../ai/plannerAi.service.js';
 
-export interface PlannerSettingsDTO extends PlannerSettingsInput {
+export interface PlannerSettingsDTO extends Required<PlannerSettingsInput> {
   updatedAt: string | null;
 }
 
 export interface PlannerCheckinDTO extends PlannerCheckinInput {
+  dayType: DayType;
   updatedAt: string | null;
 }
 
@@ -45,6 +58,7 @@ export interface PlannerPlanItemDTO {
   planId: string;
   sortOrder: number;
   itemType: PlanItemType;
+  sessionPeriod: SessionPeriod | null;
   subjectKey: string;
   courseCode: string | null;
   courseName: string | null;
@@ -65,10 +79,13 @@ export interface PlannerPlanItemDTO {
 export interface PlannerDayPlanDTO {
   id: string;
   planDate: string;
+  dayType: DayType;
   isSchoolDay: boolean;
   capMinutes: number;
   plannedStudyMinutes: number;
   summaryNote: string;
+  planSource: 'ai' | 'rules';
+  lastInstruction?: string | null;
   generatedAt: string;
   items: PlannerPlanItemDTO[];
   aiWhySummary?: string | null;
@@ -143,7 +160,7 @@ export function getDefaultIsSchoolDay(nowMs: number = Date.now()): boolean {
 }
 
 export function getDefaultPlannerSettings(): PlannerSettingsDTO {
-  return {
+  const norm = normalizePlannerSettings({
     usualLeaveTime: '07:30',
     usualReturnTime: '15:30',
     bedtime: '22:00',
@@ -152,7 +169,55 @@ export function getDefaultPlannerSettings(): PlannerSettingsDTO {
       { id: 'relax-music', label: 'Listen to music', durationMinutes: 25 },
       { id: 'relax-walk', label: 'Short walk or stretch', durationMinutes: 20 },
     ],
+  });
+  return {
+    ...norm,
     updatedAt: null,
+  };
+}
+
+function mapSettingsRow(row: {
+  usual_leave_time: string;
+  usual_return_time: string;
+  bedtime: string;
+  wake_time?: string | null;
+  weekday_school_hours?: unknown;
+  meals?: unknown;
+  preferred_sessions?: unknown;
+  session_windows?: unknown;
+  preferred_block_minutes?: number | null;
+  fixed_commitments: unknown;
+  relaxation_activities: unknown;
+  updated_at: Date;
+}): PlannerSettingsDTO {
+  const norm = normalizePlannerSettings({
+    usualLeaveTime: row.usual_leave_time.trim(),
+    usualReturnTime: row.usual_return_time.trim(),
+    bedtime: row.bedtime.trim(),
+    wakeTime: row.wake_time ? row.wake_time.trim() : undefined,
+    weekdaySchoolHours:
+      row.weekday_school_hours && typeof row.weekday_school_hours === 'object'
+        ? (row.weekday_school_hours as WeekdaySchoolHoursMap)
+        : undefined,
+    meals: Array.isArray(row.meals) ? (row.meals as MealWindow[]) : undefined,
+    preferredSessions: Array.isArray(row.preferred_sessions)
+      ? (row.preferred_sessions as SessionPeriod[])
+      : undefined,
+    sessionWindows:
+      row.session_windows && typeof row.session_windows === 'object'
+        ? (row.session_windows as Partial<SessionWindowMap>)
+        : undefined,
+    preferredBlockMinutes: row.preferred_block_minutes ?? undefined,
+    fixedCommitments: Array.isArray(row.fixed_commitments)
+      ? (row.fixed_commitments as FixedCommitment[])
+      : [],
+    relaxationActivities: Array.isArray(row.relaxation_activities)
+      ? (row.relaxation_activities as RelaxationActivity[])
+      : [],
+  });
+  return {
+    ...norm,
+    updatedAt: row.updated_at.toISOString(),
   };
 }
 
@@ -164,30 +229,26 @@ export async function getPlannerSettings(
     usual_leave_time: string;
     usual_return_time: string;
     bedtime: string;
+    wake_time: string | null;
+    weekday_school_hours: unknown;
+    meals: unknown;
+    preferred_sessions: unknown;
+    session_windows: unknown;
+    preferred_block_minutes: number | null;
     fixed_commitments: unknown;
     relaxation_activities: unknown;
     updated_at: Date;
   }>(
-    `SELECT usual_leave_time, usual_return_time, bedtime, fixed_commitments, relaxation_activities, updated_at
+    `SELECT usual_leave_time, usual_return_time, bedtime, wake_time, weekday_school_hours,
+            meals, preferred_sessions, session_windows, preferred_block_minutes,
+            fixed_commitments, relaxation_activities, updated_at
      FROM planner_settings
      WHERE student_id = $1`,
     [studentId],
   );
   const row = res.rows[0];
   if (!row) return getDefaultPlannerSettings();
-
-  return {
-    usualLeaveTime: row.usual_leave_time.trim(),
-    usualReturnTime: row.usual_return_time.trim(),
-    bedtime: row.bedtime.trim(),
-    fixedCommitments: Array.isArray(row.fixed_commitments)
-      ? (row.fixed_commitments as FixedCommitment[])
-      : [],
-    relaxationActivities: Array.isArray(row.relaxation_activities)
-      ? (row.relaxation_activities as RelaxationActivity[])
-      : [],
-    updatedAt: row.updated_at.toISOString(),
-  };
+  return mapSettingsRow(row);
 }
 
 export async function upsertPlannerSettings(
@@ -195,48 +256,59 @@ export async function upsertPlannerSettings(
   studentId: string,
   input: PlannerSettingsInput,
 ): Promise<PlannerSettingsDTO> {
+  const norm = normalizePlannerSettings(input);
   const res = await pool.query<{
     usual_leave_time: string;
     usual_return_time: string;
     bedtime: string;
+    wake_time: string | null;
+    weekday_school_hours: unknown;
+    meals: unknown;
+    preferred_sessions: unknown;
+    session_windows: unknown;
+    preferred_block_minutes: number | null;
     fixed_commitments: unknown;
     relaxation_activities: unknown;
     updated_at: Date;
   }>(
     `INSERT INTO planner_settings (
        student_id, usual_leave_time, usual_return_time, bedtime,
+       wake_time, weekday_school_hours, meals, preferred_sessions,
+       session_windows, preferred_block_minutes,
        fixed_commitments, relaxation_activities, updated_at
-     ) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, NOW())
+     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12::jsonb, NOW())
      ON CONFLICT (student_id) DO UPDATE
      SET usual_leave_time = EXCLUDED.usual_leave_time,
          usual_return_time = EXCLUDED.usual_return_time,
          bedtime = EXCLUDED.bedtime,
+         wake_time = EXCLUDED.wake_time,
+         weekday_school_hours = EXCLUDED.weekday_school_hours,
+         meals = EXCLUDED.meals,
+         preferred_sessions = EXCLUDED.preferred_sessions,
+         session_windows = EXCLUDED.session_windows,
+         preferred_block_minutes = EXCLUDED.preferred_block_minutes,
          fixed_commitments = EXCLUDED.fixed_commitments,
          relaxation_activities = EXCLUDED.relaxation_activities,
          updated_at = NOW()
-     RETURNING usual_leave_time, usual_return_time, bedtime, fixed_commitments, relaxation_activities, updated_at`,
+     RETURNING usual_leave_time, usual_return_time, bedtime, wake_time, weekday_school_hours,
+               meals, preferred_sessions, session_windows, preferred_block_minutes,
+               fixed_commitments, relaxation_activities, updated_at`,
     [
       studentId,
-      input.usualLeaveTime,
-      input.usualReturnTime,
-      input.bedtime,
-      JSON.stringify(input.fixedCommitments),
-      JSON.stringify(input.relaxationActivities),
+      norm.usualLeaveTime,
+      norm.usualReturnTime,
+      norm.bedtime,
+      norm.wakeTime,
+      JSON.stringify(norm.weekdaySchoolHours),
+      JSON.stringify(norm.meals),
+      JSON.stringify(norm.preferredSessions),
+      JSON.stringify(norm.sessionWindows),
+      norm.preferredBlockMinutes,
+      JSON.stringify(norm.fixedCommitments),
+      JSON.stringify(norm.relaxationActivities),
     ],
   );
-  const row = res.rows[0];
-  return {
-    usualLeaveTime: row.usual_leave_time.trim(),
-    usualReturnTime: row.usual_return_time.trim(),
-    bedtime: row.bedtime.trim(),
-    fixedCommitments: Array.isArray(row.fixed_commitments)
-      ? (row.fixed_commitments as FixedCommitment[])
-      : [],
-    relaxationActivities: Array.isArray(row.relaxation_activities)
-      ? (row.relaxation_activities as RelaxationActivity[])
-      : [],
-    updatedAt: row.updated_at.toISOString(),
-  };
+  return mapSettingsRow(res.rows[0]);
 }
 
 export async function getPlannerCheckin(
@@ -246,22 +318,30 @@ export async function getPlannerCheckin(
 ): Promise<PlannerCheckinDTO | null> {
   const res = await pool.query<{
     plan_date: Date | string;
+    day_type: DayType | null;
     is_school_day: boolean;
     return_time: string | null;
     energy: EnergyLevel;
     heavy_day: boolean;
     updated_at: Date;
   }>(
-    `SELECT plan_date, is_school_day, return_time, energy, heavy_day, updated_at
+    `SELECT plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at
      FROM planner_checkins
      WHERE student_id = $1 AND plan_date = $2::date`,
     [studentId, planDate],
   );
   const row = res.rows[0];
   if (!row) return null;
-  return {
-    planDate: toDateKey(row.plan_date),
+  const dateKey = toDateKey(row.plan_date);
+  const dayType = inferDayType({
+    planDate: dateKey,
+    dayType: row.day_type,
     isSchoolDay: row.is_school_day,
+  });
+  return {
+    planDate: dateKey,
+    dayType,
+    isSchoolDay: dayType === 'school_day',
     returnTime: row.return_time ? row.return_time.trim() : null,
     energy: row.energy,
     heavyDay: row.heavy_day,
@@ -274,8 +354,11 @@ export async function upsertPlannerCheckin(
   studentId: string,
   input: PlannerCheckinInput,
 ): Promise<PlannerCheckinDTO> {
+  const dayType = inferDayType(input);
+  const isSchoolDay = dayType === 'school_day';
   const res = await pool.query<{
     plan_date: Date | string;
+    day_type: DayType | null;
     is_school_day: boolean;
     return_time: string | null;
     energy: EnergyLevel;
@@ -283,28 +366,37 @@ export async function upsertPlannerCheckin(
     updated_at: Date;
   }>(
     `INSERT INTO planner_checkins (
-       student_id, plan_date, is_school_day, return_time, energy, heavy_day, updated_at
-     ) VALUES ($1, $2::date, $3, $4, $5, $6, NOW())
+       student_id, plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at
+     ) VALUES ($1, $2::date, $3, $4, $5, $6, $7, NOW())
      ON CONFLICT (student_id, plan_date) DO UPDATE
-     SET is_school_day = EXCLUDED.is_school_day,
+     SET day_type = EXCLUDED.day_type,
+         is_school_day = EXCLUDED.is_school_day,
          return_time = EXCLUDED.return_time,
          energy = EXCLUDED.energy,
          heavy_day = EXCLUDED.heavy_day,
          updated_at = NOW()
-     RETURNING plan_date, is_school_day, return_time, energy, heavy_day, updated_at`,
+     RETURNING plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at`,
     [
       studentId,
       input.planDate,
-      input.isSchoolDay,
-      input.isSchoolDay ? input.returnTime : null,
+      dayType,
+      isSchoolDay,
+      isSchoolDay ? input.returnTime : null,
       input.energy,
       input.heavyDay,
     ],
   );
   const row = res.rows[0];
-  return {
-    planDate: toDateKey(row.plan_date),
+  const dateKey = toDateKey(row.plan_date);
+  const resolvedDayType = inferDayType({
+    planDate: dateKey,
+    dayType: row.day_type,
     isSchoolDay: row.is_school_day,
+  });
+  return {
+    planDate: dateKey,
+    dayType: resolvedDayType,
+    isSchoolDay: resolvedDayType === 'school_day',
     returnTime: row.return_time ? row.return_time.trim() : null,
     energy: row.energy,
     heavyDay: row.heavy_day,
@@ -559,6 +651,31 @@ export async function restoreSuppressedSubject(
   );
 }
 
+async function getRecent7DaysStudyLoad(
+  pool: pg.Pool,
+  studentId: string,
+  nowMs: number,
+): Promise<RecentStudyDayLoad[]> {
+  const todayBounds = getDoualaDayBounds(nowMs);
+  const sevenDaysAgoMs = todayBounds.startMs - 7 * 24 * 60 * 60 * 1000;
+  const res = await pool.query<{ started_at: Date; duration_seconds: number }>(
+    `SELECT started_at, duration_seconds
+     FROM focus_sessions
+     WHERE student_id = $1
+       AND deleted_at IS NULL
+       AND started_at >= $2`,
+    [studentId, new Date(sevenDaysAgoMs)],
+  );
+  const byDate = new Map<string, number>();
+  for (const r of res.rows) {
+    const dk = formatDoualaDateKey(r.started_at.getTime());
+    byDate.set(dk, (byDate.get(dk) ?? 0) + Math.round((Number(r.duration_seconds) || 0) / 60));
+  }
+  return Array.from(byDate.entries())
+    .map(([planDate, studyMinutes]) => ({ planDate, studyMinutes }))
+    .sort((a, b) => a.planDate.localeCompare(b.planDate));
+}
+
 async function getSavedPlanForDate(
   pool: pg.Pool,
   studentId: string,
@@ -567,16 +684,19 @@ async function getSavedPlanForDate(
   const planRes = await pool.query<{
     id: string;
     plan_date: Date | string;
+    day_type: DayType | null;
     is_school_day: boolean;
     cap_minutes: number;
     planned_study_minutes: number;
     summary_note: string;
+    plan_source: 'ai' | 'rules' | null;
+    last_instruction: string | null;
     generated_at: Date;
     ai_why_summary: string | null;
     ai_provider_label: string | null;
   }>(
-    `SELECT id, plan_date, is_school_day, cap_minutes, planned_study_minutes, summary_note,
-            generated_at, ai_why_summary, ai_provider_label
+    `SELECT id, plan_date, day_type, is_school_day, cap_minutes, planned_study_minutes, summary_note,
+            plan_source, last_instruction, generated_at, ai_why_summary, ai_provider_label
      FROM planner_day_plans
      WHERE student_id = $1 AND plan_date = $2::date`,
     [studentId, planDate],
@@ -589,6 +709,7 @@ async function getSavedPlanForDate(
     plan_id: string;
     sort_order: number;
     item_type: PlanItemType;
+    session_period: SessionPeriod | null;
     subject_key: string;
     course_code: string | null;
     course_name: string | null;
@@ -605,22 +726,28 @@ async function getSavedPlanForDate(
     suggested_topic: string | null;
     topic_source: string | null;
   }>(
-    `SELECT id, plan_id, sort_order, item_type, subject_key, course_code, course_name,
+    `SELECT id, plan_id, sort_order, item_type, session_period, subject_key, course_code, course_name,
             credit_value, title, start_time, end_time, duration_minutes, priority_score,
             reason, status, focus_session_id, responded_at, suggested_topic, topic_source
      FROM planner_plan_items
      WHERE plan_id = $1
-     ORDER BY sort_order ASC`,
+     ORDER BY sort_order ASC, start_time ASC`,
     [p.id],
   );
 
+  const dateKey = toDateKey(p.plan_date);
+  const dayType = inferDayType({ planDate: dateKey, dayType: p.day_type, isSchoolDay: p.is_school_day });
+
   return {
     id: p.id,
-    planDate: toDateKey(p.plan_date),
-    isSchoolDay: p.is_school_day,
+    planDate: dateKey,
+    dayType,
+    isSchoolDay: dayType === 'school_day',
     capMinutes: p.cap_minutes,
     plannedStudyMinutes: p.planned_study_minutes,
     summaryNote: p.summary_note,
+    planSource: p.plan_source === 'ai' ? 'ai' : 'rules',
+    lastInstruction: p.last_instruction,
     generatedAt: p.generated_at.toISOString(),
     aiWhySummary: p.ai_why_summary,
     aiProviderLabel: p.ai_provider_label,
@@ -629,6 +756,7 @@ async function getSavedPlanForDate(
       planId: i.plan_id,
       sortOrder: i.sort_order,
       itemType: i.item_type,
+      sessionPeriod: i.session_period ?? null,
       subjectKey: i.subject_key,
       courseCode: i.course_code,
       courseName: i.course_name,
@@ -804,42 +932,109 @@ async function buildCourseInputsForStudent(
 export async function generateAndSaveTodayPlan(
   pool: pg.Pool,
   studentId: string,
-  options: { nowMs?: number; overrideCheckin?: PlannerCheckinInput } = {},
+  options: {
+    nowMs?: number;
+    overrideCheckin?: PlannerCheckinInput;
+    aiEnv?: AiEnvConfig;
+    instruction?: string | null;
+    refresh?: boolean;
+  } = {},
 ): Promise<{ plan: PlannerDayPlanDTO; suppressed: SuppressedSuggestion[] }> {
   const nowMs = options.nowMs ?? Date.now();
   const todayDate = formatDoualaDateKey(nowMs);
   const parts = getDoualaDateParts(nowMs);
   const nowMinutes = parts.hour * 60 + parts.minute;
 
-  const [settings, storedCheckin, deadlines, dismissalStats, { courseInputs, academicContext }] = await Promise.all([
+  const [
+    settings,
+    storedCheckin,
+    deadlines,
+    dismissalStats,
+    recent7Days,
+    weakTopicsRes,
+    { courseInputs, academicContext },
+  ] = await Promise.all([
     getPlannerSettings(pool, studentId),
     options.overrideCheckin ? Promise.resolve(null) : getPlannerCheckin(pool, studentId, todayDate),
     listPlannerDeadlines(pool, studentId),
     getDismissalStats(pool, studentId),
+    getRecent7DaysStudyLoad(pool, studentId, nowMs),
+    pool.query<{ course_code: string; topic: string; miss_count: number }>(
+      `SELECT course_code, topic, miss_count
+       FROM quiz_weak_topics
+       WHERE student_id = $1 AND resolved_at IS NULL AND miss_count > 0
+       ORDER BY miss_count DESC, last_missed_at DESC
+       LIMIT 20`,
+      [studentId],
+    ),
     buildCourseInputsForStudent(pool, studentId, nowMs),
   ]);
+
+  const dow = parts.dayOfWeek;
+  const isWeekend = dow === 0 || dow === 6;
+  const defaultDayType: DayType = academicContext.effectiveHoliday.isHoliday
+    ? 'holiday'
+    : isWeekend
+      ? 'weekend'
+      : settings.weekdaySchoolHours?.[String(dow)]?.enabled === false
+        ? 'free_day'
+        : 'school_day';
 
   const baseCheckin: PlannerCheckinInput = options.overrideCheckin ??
     storedCheckin ?? {
       planDate: todayDate,
-      isSchoolDay: academicContext.effectiveHoliday.isHoliday ? false : getDefaultIsSchoolDay(nowMs),
-      returnTime: settings.usualReturnTime,
+      dayType: defaultDayType,
+      isSchoolDay: defaultDayType === 'school_day',
+      returnTime: defaultDayType === 'school_day' ? settings.usualReturnTime : null,
       energy: 'ok',
       heavyDay: false,
     };
 
   const checkin: PlannerCheckinInput = academicContext.effectiveHoliday.isHoliday
-    ? { ...baseCheckin, isSchoolDay: false, returnTime: null }
-    : baseCheckin;
+    ? {
+        ...baseCheckin,
+        dayType: baseCheckin.dayType === 'school_day' ? 'holiday' : (baseCheckin.dayType ?? 'holiday'),
+        isSchoolDay: false,
+        returnTime: null,
+      }
+    : {
+        ...baseCheckin,
+        dayType: inferDayType(baseCheckin),
+        isSchoolDay: inferDayType(baseCheckin) === 'school_day',
+      };
 
-  const generated = generateDailyStudyPlan({
+  const weakTopicSeeds = weakTopicsRes.rows.map((w) => ({
+    courseCode: w.course_code,
+    topic: w.topic,
+    missCount: w.miss_count,
+  }));
+
+  const scheduleInput = {
     settings,
     checkin,
     courses: courseInputs,
     deadlines,
     dismissalStats,
+    recent7Days,
+    weakTopics: weakTopicSeeds,
+    academicDepartment: academicContext.department,
+    academicLevel: academicContext.programLevel,
+    holidayLabel: academicContext.effectiveHoliday.isHoliday ? academicContext.effectiveHoliday.label : null,
+    instruction: options.instruction ?? null,
     nowMinutes,
-  });
+  };
+
+  let generated;
+  let aiProviderLabel: string | null = null;
+  if (options.aiEnv) {
+    const outcome = await generateAiSessionPlanOrFallback(pool, studentId, options.aiEnv, scheduleInput, {
+      refresh: options.refresh,
+    });
+    generated = outcome.plan;
+    aiProviderLabel = outcome.providerLabel;
+  } else {
+    generated = generateDailyStudyPlan(scheduleInput);
+  }
 
   const client = await pool.connect();
   try {
@@ -852,25 +1047,33 @@ export async function generateAndSaveTodayPlan(
 
     await client.query(
       `INSERT INTO planner_day_plans (
-         id, student_id, plan_date, is_school_day, cap_minutes, planned_study_minutes,
-         summary_note, ai_why_summary, ai_provider_label, generated_at
-       ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, NULL, NULL, NOW())
+         id, student_id, plan_date, day_type, is_school_day, cap_minutes, planned_study_minutes,
+         summary_note, plan_source, last_instruction, ai_why_summary, ai_provider_label, generated_at
+       ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
        ON CONFLICT (student_id, plan_date) DO UPDATE
-       SET is_school_day = EXCLUDED.is_school_day,
+       SET day_type = EXCLUDED.day_type,
+           is_school_day = EXCLUDED.is_school_day,
            cap_minutes = EXCLUDED.cap_minutes,
            planned_study_minutes = EXCLUDED.planned_study_minutes,
            summary_note = EXCLUDED.summary_note,
-           ai_why_summary = NULL,
-           ai_provider_label = NULL,
+           plan_source = EXCLUDED.plan_source,
+           last_instruction = EXCLUDED.last_instruction,
+           ai_why_summary = EXCLUDED.ai_why_summary,
+           ai_provider_label = EXCLUDED.ai_provider_label,
            generated_at = NOW()`,
       [
         planId,
         studentId,
         todayDate,
+        generated.dayType,
         generated.isSchoolDay,
         generated.capMinutes,
         generated.plannedStudyMinutes,
         generated.summaryNote,
+        generated.planSource ?? 'rules',
+        options.instruction ? options.instruction.trim().slice(0, 300) : null,
+        generated.whyPlan ?? null,
+        aiProviderLabel,
       ],
     );
 
@@ -879,16 +1082,17 @@ export async function generateAndSaveTodayPlan(
     for (const item of generated.items) {
       await client.query(
         `INSERT INTO planner_plan_items (
-           id, plan_id, student_id, sort_order, item_type, subject_key,
+           id, plan_id, student_id, sort_order, item_type, session_period, subject_key,
            course_code, course_name, credit_value, title, start_time, end_time,
-           duration_minutes, priority_score, reason, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'pending')`,
+           duration_minutes, priority_score, reason, suggested_topic, topic_source, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'pending')`,
         [
           crypto.randomUUID(),
           planId,
           studentId,
           item.sortOrder,
           item.itemType,
+          item.sessionPeriod ?? null,
           item.subjectKey,
           item.courseCode,
           item.courseName,
@@ -899,6 +1103,8 @@ export async function generateAndSaveTodayPlan(
           item.durationMinutes,
           item.priorityScore,
           item.reason,
+          item.suggestedTopic ?? null,
+          item.topicSource ?? null,
         ],
       );
     }
@@ -916,6 +1122,154 @@ export async function generateAndSaveTodayPlan(
     plan: saved!,
     suppressed: generated.suppressed,
   };
+}
+
+export async function editPlanItemTime(
+  pool: pg.Pool,
+  studentId: string,
+  itemId: string,
+  startTime: string,
+  endTime: string,
+): Promise<
+  | { ok: true; item: PlannerPlanItemDTO; plannedStudyMinutes: number }
+  | { ok: false; code: 'NOT_FOUND' | 'INVALID_TIME'; error: string }
+> {
+  const itemRes = await pool.query<{
+    id: string;
+    plan_id: string;
+    item_type: PlanItemType;
+    plan_date: Date | string;
+    day_type: DayType | null;
+    is_school_day: boolean;
+  }>(
+    `SELECT i.id, i.plan_id, i.item_type, p.plan_date, p.day_type, p.is_school_day
+     FROM planner_plan_items i
+     JOIN planner_day_plans p ON p.id = i.plan_id
+     WHERE i.id = $1 AND i.student_id = $2`,
+    [itemId, studentId],
+  );
+  const row = itemRes.rows[0];
+  if (!row) {
+    return { ok: false, code: 'NOT_FOUND', error: 'Plan item not found.' };
+  }
+
+  const planDate = toDateKey(row.plan_date);
+  const dayType = inferDayType({ planDate, dayType: row.day_type, isSchoolDay: row.is_school_day });
+
+  const [settings, checkin, siblingsRes] = await Promise.all([
+    getPlannerSettings(pool, studentId),
+    getPlannerCheckin(pool, studentId, planDate),
+    pool.query<{ id: string; title: string; start_time: string; end_time: string }>(
+      `SELECT id, title, start_time, end_time FROM planner_plan_items WHERE plan_id = $1`,
+      [row.plan_id],
+    ),
+  ]);
+
+  const check = validateEditedPlanItemTime({
+    itemId,
+    itemType: row.item_type,
+    startTime,
+    endTime,
+    otherItems: siblingsRes.rows.map((s) => ({
+      id: s.id,
+      title: s.title,
+      startTime: s.start_time.trim(),
+      endTime: s.end_time.trim(),
+    })),
+    settings,
+    planDate,
+    dayType,
+    returnTime: checkin?.returnTime ?? null,
+  });
+
+  if (!check.ok) {
+    return { ok: false, code: 'INVALID_TIME', error: check.error };
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const upd = await client.query<{
+      id: string;
+      plan_id: string;
+      sort_order: number;
+      item_type: PlanItemType;
+      session_period: SessionPeriod | null;
+      subject_key: string;
+      course_code: string | null;
+      course_name: string | null;
+      credit_value: string | null;
+      title: string;
+      start_time: string;
+      end_time: string;
+      duration_minutes: number;
+      priority_score: string;
+      reason: string;
+      status: PlanItemStatus;
+      focus_session_id: string | null;
+      responded_at: Date | null;
+      suggested_topic: string | null;
+      topic_source: string | null;
+    }>(
+      `UPDATE planner_plan_items
+       SET start_time = $3,
+           end_time = $4,
+           duration_minutes = $5,
+           session_period = $6
+       WHERE id = $1 AND student_id = $2
+       RETURNING id, plan_id, sort_order, item_type, session_period, subject_key, course_code,
+                 course_name, credit_value, title, start_time, end_time, duration_minutes,
+                 priority_score, reason, status, focus_session_id, responded_at, suggested_topic, topic_source`,
+      [itemId, studentId, startTime, endTime, check.durationMinutes, check.sessionPeriod],
+    );
+
+    const sumRes = await client.query<{ total: string }>(
+      `SELECT COALESCE(SUM(duration_minutes) FILTER (WHERE item_type = 'study'), 0)::text AS total
+       FROM planner_plan_items
+       WHERE plan_id = $1`,
+      [row.plan_id],
+    );
+    const plannedStudyMinutes = Number.parseInt(sumRes.rows[0]?.total ?? '0', 10) || 0;
+
+    await client.query(
+      `UPDATE planner_day_plans SET planned_study_minutes = $2 WHERE id = $1`,
+      [row.plan_id, plannedStudyMinutes],
+    );
+    await client.query('COMMIT');
+
+    const i = upd.rows[0];
+    return {
+      ok: true,
+      plannedStudyMinutes,
+      item: {
+        id: i.id,
+        planId: i.plan_id,
+        sortOrder: i.sort_order,
+        itemType: i.item_type,
+        sessionPeriod: i.session_period ?? null,
+        subjectKey: i.subject_key,
+        courseCode: i.course_code,
+        courseName: i.course_name,
+        creditValue: i.credit_value !== null ? Number(i.credit_value) : null,
+        title: i.title,
+        startTime: i.start_time.trim(),
+        endTime: i.end_time.trim(),
+        durationMinutes: i.duration_minutes,
+        priorityScore: Number(i.priority_score),
+        reason: i.reason,
+        status: i.status,
+        focusSessionId: i.focus_session_id,
+        respondedAt: i.responded_at ? i.responded_at.toISOString() : null,
+        suggestedTopic: i.suggested_topic,
+        topicSource: i.topic_source,
+      },
+    };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function respondToPlanItem(
@@ -990,6 +1344,7 @@ export async function respondToPlanItem(
     plan_id: string;
     sort_order: number;
     item_type: PlanItemType;
+    session_period: SessionPeriod | null;
     subject_key: string;
     course_code: string | null;
     course_name: string | null;
@@ -1003,15 +1358,17 @@ export async function respondToPlanItem(
     status: PlanItemStatus;
     focus_session_id: string | null;
     responded_at: Date | null;
+    suggested_topic: string | null;
+    topic_source: string | null;
   }>(
     `UPDATE planner_plan_items
      SET status = $1,
          focus_session_id = $2,
          responded_at = NOW()
      WHERE id = $3 AND student_id = $4
-     RETURNING id, plan_id, sort_order, item_type, subject_key, course_code, course_name,
+     RETURNING id, plan_id, sort_order, item_type, session_period, subject_key, course_code, course_name,
                credit_value, title, start_time, end_time, duration_minutes, priority_score,
-               reason, status, focus_session_id, responded_at`,
+               reason, status, focus_session_id, responded_at, suggested_topic, topic_source`,
     [action, focusSessionId, itemId, studentId],
   );
 
@@ -1039,6 +1396,7 @@ export async function respondToPlanItem(
       planId: i.plan_id,
       sortOrder: i.sort_order,
       itemType: i.item_type,
+      sessionPeriod: i.session_period ?? null,
       subjectKey: i.subject_key,
       courseCode: i.course_code,
       courseName: i.course_name,
@@ -1052,6 +1410,8 @@ export async function respondToPlanItem(
       status: i.status,
       focusSessionId: i.focus_session_id,
       respondedAt: i.responded_at ? i.responded_at.toISOString() : null,
+      suggestedTopic: i.suggested_topic,
+      topicSource: i.topic_source,
     },
   };
 }

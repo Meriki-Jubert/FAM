@@ -108,10 +108,27 @@ export interface WeakCourseItem {
   reasons: string[];
 }
 
+export interface ResitAttemptDetail {
+  resultId: string;
+  academicYear: string;
+  semester: string;
+  semesterLabel: string;
+  attemptNumber: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  grade: string;
+  gradePoint: number | null;
+  earnsCredit: boolean;
+  semesterGpa: number | null;
+  cumulativeGpaAfter: number | null;
+}
+
 export interface ResitItem {
   courseCode: string;
   courseName: string;
   creditValue: number;
+  kind: 'resit' | 'carry_over';
   lastSemesterLabel: string;
   latestGrade: string;
   latestMark: number | null;
@@ -120,10 +137,14 @@ export interface ResitItem {
   attemptCount: number;
   earnsCreditNow: boolean;
   effectiveStatus: ResitStatus;
-  savedStatus: ResitStatus | null;
+  savedStatus: 'pending' | 'registered' | null;
   autoPassed: boolean;
   note: string | null;
   updatedAt: string | null;
+  cumulativeGpaBeforePass: number | null;
+  cumulativeGpaAfterLatest: number | null;
+  gpaDelta: number | null;
+  attempts: ResitAttemptDetail[];
 }
 
 export interface TargetGpaResult {
@@ -431,10 +452,20 @@ export function buildScaleGpaReport(input: {
   semesters: VerifiedSemesterInput[];
   retakePolicy: RetakePolicy;
   weakCourseThreshold: number;
-  savedResitStatuses?: Record<string, { status: ResitStatus; note: string | null; updatedAt: string | null }>;
+  savedResitStatuses?: Record<
+    string,
+    {
+      status: ResitStatus | 'pending' | 'registered';
+      kind?: 'resit' | 'carry_over';
+      note: string | null;
+      updatedAt: string | null;
+    }
+  >;
+  enrollmentKindByCourse?: Record<string, 'resit' | 'carry_over'>;
 }): ScaleGpaReport {
   const { scale, retakePolicy, weakCourseThreshold } = input;
   const savedResits = input.savedResitStatuses ?? {};
+  const enrollmentKinds = input.enrollmentKindByCourse ?? {};
   const maxGpa = getScaleMaxGpa(scale);
   const sortedSemesters = sortVerifiedSemesters(input.semesters);
 
@@ -591,6 +622,11 @@ export function buildScaleGpaReport(input: {
     }));
 
   // Build Resit Tracker: group attempts by course code chronologically
+  const semSummaryByResultId = new Map<string, SemesterGpaSummary>();
+  for (const s of semesterSummaries) {
+    semSummaryByResultId.set(s.resultId, s);
+  }
+
   const byCode = new Map<string, EvaluatedCourseAttempt[]>();
   for (const c of allEvaluated) {
     const arr = byCode.get(c.courseCode) ?? [];
@@ -605,12 +641,52 @@ export function buildScaleGpaReport(input: {
     const latest = attempts[attempts.length - 1];
     const saved = savedResits[courseCode] ?? null;
     const autoPassed = latest.earnsCredit;
-    const effectiveStatus: ResitStatus = autoPassed ? 'passed' : saved?.status ?? 'pending';
+    const nonPassedSavedStatus: 'pending' | 'registered' | null =
+      saved?.status === 'registered' || saved?.status === 'pending' ? saved.status : null;
+    const effectiveStatus: ResitStatus = autoPassed
+      ? 'passed'
+      : nonPassedSavedStatus ?? 'pending';
+
+    const attemptDetails: ResitAttemptDetail[] = attempts.map((a, idx) => {
+      const semInfo = semSummaryByResultId.get(a.resultId);
+      return {
+        resultId: a.resultId,
+        academicYear: a.academicYear,
+        semester: a.semester,
+        semesterLabel: a.semesterLabel,
+        attemptNumber: idx + 1,
+        caMark: a.caMark,
+        examMark: a.examMark,
+        mark: a.mark,
+        grade: a.grade,
+        gradePoint: a.gradePoint,
+        earnsCredit: a.earnsCredit,
+        semesterGpa: semInfo?.gpa ?? null,
+        cumulativeGpaAfter: semInfo?.cumulativeGpa ?? null,
+      };
+    });
+
+    const withoutLatest = allEvaluated.filter(
+      (e) => !(e.resultId === latest.resultId && e.courseCode === latest.courseCode),
+    );
+    const beforeLatestStats = summarizeAttempts(
+      selectEffectiveAttempts(withoutLatest, retakePolicy),
+    );
+    const cumulativeGpaBeforePass = attempts.length >= 2 ? beforeLatestStats.gpa : null;
+    const cumulativeGpaAfterLatest =
+      attemptDetails[attemptDetails.length - 1]?.cumulativeGpaAfter ?? cumStats.gpa;
+    const gpaDelta =
+      attempts.length >= 2 &&
+      cumulativeGpaBeforePass !== null &&
+      cumulativeGpaAfterLatest !== null
+        ? round2(cumulativeGpaAfterLatest - cumulativeGpaBeforePass)
+        : null;
 
     resits.push({
       courseCode,
       courseName: latest.courseName,
       creditValue: latest.creditValue,
+      kind: saved?.kind ?? enrollmentKinds[courseCode] ?? 'resit',
       lastSemesterLabel: latest.semesterLabel,
       latestGrade: latest.grade,
       latestMark: latest.mark,
@@ -619,10 +695,14 @@ export function buildScaleGpaReport(input: {
       attemptCount: attempts.length,
       earnsCreditNow: latest.earnsCredit,
       effectiveStatus,
-      savedStatus: saved?.status ?? null,
+      savedStatus: nonPassedSavedStatus,
       autoPassed,
       note: saved?.note ?? null,
       updatedAt: saved?.updatedAt ?? null,
+      cumulativeGpaBeforePass,
+      cumulativeGpaAfterLatest,
+      gpaDelta,
+      attempts: attemptDetails,
     });
   }
 

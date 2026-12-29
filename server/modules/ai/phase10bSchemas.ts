@@ -419,3 +419,161 @@ export function parseExamTimetableJson(rawJsonText: string): ValidatedExamTimeta
   }
   return check.data;
 }
+
+// =========================================================================
+// 5. AI Session-Based Daily Study Schedule
+// =========================================================================
+export const PLANNER_SCHEDULE_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    summaryNote: { type: 'string' },
+    whyPlan: { type: 'string' },
+    sessions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          period: { type: 'string', enum: ['morning', 'afternoon', 'night'] },
+          blocks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                courseCode: { type: 'string' },
+                startTime: { type: 'string', description: 'HH:MM 24h' },
+                endTime: { type: 'string', description: 'HH:MM 24h' },
+                suggestedTopic: { type: 'string' },
+                reason: { type: 'string' },
+              },
+              required: ['courseCode', 'startTime', 'endTime', 'suggestedTopic', 'reason'],
+            },
+          },
+        },
+        required: ['period', 'blocks'],
+      },
+    },
+    relax: {
+      type: ['object', 'null'],
+      properties: {
+        label: { type: 'string' },
+        startTime: { type: 'string', description: 'HH:MM 24h' },
+        endTime: { type: 'string', description: 'HH:MM 24h' },
+      },
+      required: ['label', 'startTime', 'endTime'],
+    },
+  },
+  required: ['summaryNote', 'whyPlan', 'sessions', 'relax'],
+};
+
+export const PLANNER_SCHEDULE_PROMPT_EXAMPLE = JSON.stringify(
+  {
+    summaryNote: 'Balanced 3-session day (3h total) leaving meals and late afternoon free.',
+    whyPlan: 'Prioritizes your upcoming exam first while keeping evening blocks light for recovery.',
+    sessions: [
+      {
+        period: 'morning',
+        blocks: [
+          {
+            courseCode: 'CSC201',
+            startTime: '08:30',
+            endTime: '09:15',
+            suggestedTopic: 'Review binary tree traversals and time complexity',
+            reason: 'Exam in 3 days; highest priority morning focus.',
+          },
+          {
+            courseCode: 'MAT204',
+            startTime: '09:25',
+            endTime: '10:10',
+            suggestedTopic: 'Practice eigenvalue exercises',
+            reason: 'Needs extra weekly hours.',
+          },
+        ],
+      },
+      {
+        period: 'afternoon',
+        blocks: [
+          {
+            courseCode: 'PHY201',
+            startTime: '15:00',
+            endTime: '15:45',
+            suggestedTopic: 'Gauss law worked problems',
+            reason: 'Keep active resit course moving steadily.',
+          },
+        ],
+      },
+      {
+        period: 'night',
+        blocks: [
+          {
+            courseCode: 'CSC201',
+            startTime: '20:30',
+            endTime: '21:15',
+            suggestedTopic: 'Light flashcard recap on weak quiz topics',
+            reason: 'Calm review before wind-down.',
+          },
+        ],
+      },
+    ],
+    relax: {
+      label: 'Short walk or stretch',
+      startTime: '21:20',
+      endTime: '21:45',
+    },
+  },
+  null,
+  2,
+);
+
+const aiScheduleBlockSchema = z
+  .object({
+    courseCode: z.string().trim().min(1).max(32).transform((v) => v.toUpperCase()),
+    startTime: z.string().trim().regex(hhmmRegex, 'startTime must be HH:MM'),
+    endTime: z.string().trim().regex(hhmmRegex, 'endTime must be HH:MM'),
+    suggestedTopic: z.string().trim().min(2).max(160),
+    reason: z.string().trim().min(2).max(200),
+  })
+  .strict();
+
+const aiScheduleSessionSchema = z
+  .object({
+    period: z.enum(['morning', 'afternoon', 'night']),
+    blocks: z.array(aiScheduleBlockSchema).min(1).max(3),
+  })
+  .strict();
+
+const aiScheduleRelaxSchema = z
+  .object({
+    label: z.string().trim().min(1).max(100),
+    startTime: z.string().trim().regex(hhmmRegex, 'relax.startTime must be HH:MM'),
+    endTime: z.string().trim().regex(hhmmRegex, 'relax.endTime must be HH:MM'),
+  })
+  .strict();
+
+export const aiPlannerScheduleSchema = z
+  .object({
+    summaryNote: z.string().trim().min(2).max(280),
+    whyPlan: z.string().trim().min(2).max(360),
+    sessions: z.array(aiScheduleSessionSchema).min(0).max(3),
+    relax: z.preprocess((v) => (v === undefined ? null : v), aiScheduleRelaxSchema.nullable()),
+  })
+  .strict();
+
+export type ValidatedAiPlannerSchedule = z.infer<typeof aiPlannerScheduleSchema>;
+
+export function parseAiPlannerScheduleJson(rawJsonText: string): ValidatedAiPlannerSchedule {
+  let rawParsed: unknown;
+  try {
+    rawParsed = parseJsonLenient(rawJsonText);
+  } catch {
+    throw new Error('AI returned malformed JSON for the daily study schedule.');
+  }
+  const check = aiPlannerScheduleSchema.safeParse(rawParsed);
+  if (!check.success) {
+    const issue = check.error.issues[0];
+    throw new Error(
+      `AI study schedule failed schema validation (${issue?.path.join('.') || 'root'}: ${issue?.message}).`,
+    );
+  }
+  return check.data;
+}
+

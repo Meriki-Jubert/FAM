@@ -278,3 +278,24 @@ export function planResultCaToEnrolledUpdates(
   }
   return updates;
 }
+
+/**
+ * A result is "Awaiting results" when it has not been deleted, is unverified,
+ * has no PDF attached, has no recorded exam/final/grade marks on any course row,
+ * and has no printed GPA recorded yet.
+ */
+export function isResultAwaitingResults(input: {
+  deletedAt: string | null;
+  status: 'unverified' | 'verified';
+  hasDocument: boolean;
+  hasRecordedMarks: boolean;
+  printedGpa: number | null;
+}): boolean {
+  if (input.deletedAt !== null) return false;
+  if (input.status !== 'unverified') return false;
+  if (input.hasDocument) return false;
+  if (input.hasRecordedMarks) return false;
+  if (input.printedGpa !== null) return false;
+  return true;
+}
+

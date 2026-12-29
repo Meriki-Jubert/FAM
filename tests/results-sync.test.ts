@@ -8,6 +8,7 @@ import {
 } from '../server/modules/gpa/gpaEngine.js';
 import {
   courseCodeMatchKey,
+  isResultAwaitingResults,
   planExtractedGradeUpserts,
   planResultCaToEnrolledUpdates,
   resolveCaMaxMarkForSync,
@@ -258,5 +259,58 @@ describe('Academics -> Results Sync & PDF Merge/Overwrite', () => {
       { enrolledCourseId: 'ec-1', previousCaMark: null, newCaMark: 24, newCaMaxMark: 30 },
       { enrolledCourseId: 'ec-2', previousCaMark: 18, newCaMark: 34, newCaMaxMark: 40 },
     ]);
+  });
+
+  it('detects empty unverified synced shells as awaitingResults until a PDF or exam/final/grade exists', () => {
+    assert.equal(
+      isResultAwaitingResults({
+        deletedAt: null,
+        status: 'unverified',
+        hasDocument: false,
+        hasRecordedMarks: false,
+        printedGpa: null,
+      }),
+      true,
+    );
+    assert.equal(
+      isResultAwaitingResults({
+        deletedAt: '2026-01-15T10:00:00.000Z',
+        status: 'unverified',
+        hasDocument: false,
+        hasRecordedMarks: false,
+        printedGpa: null,
+      }),
+      false,
+    );
+    assert.equal(
+      isResultAwaitingResults({
+        deletedAt: null,
+        status: 'unverified',
+        hasDocument: true,
+        hasRecordedMarks: false,
+        printedGpa: null,
+      }),
+      false,
+    );
+    assert.equal(
+      isResultAwaitingResults({
+        deletedAt: null,
+        status: 'unverified',
+        hasDocument: false,
+        hasRecordedMarks: true,
+        printedGpa: null,
+      }),
+      false,
+    );
+    assert.equal(
+      isResultAwaitingResults({
+        deletedAt: null,
+        status: 'verified',
+        hasDocument: false,
+        hasRecordedMarks: false,
+        printedGpa: null,
+      }),
+      false,
+    );
   });
 });

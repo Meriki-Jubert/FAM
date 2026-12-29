@@ -25,6 +25,8 @@ import type {
 
 interface LeaguePanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
+  viewYear?: string;
 }
 
 type BoardKey = 'studyHours' | 'gpa' | 'mostImproved' | 'streaks' | 'goalCrusher';
@@ -160,8 +162,12 @@ function BoardCard({
   );
 }
 
-export function LeaguePanel({ currentUser }: LeaguePanelProps) {
-  const canEditGoal = currentUser.role === 'admin' || currentUser.role === 'parent';
+export function LeaguePanel({
+  currentUser,
+  isPastYearView = false,
+  viewYear,
+}: LeaguePanelProps) {
+  const canEditGoal = (currentUser.role === 'admin' || currentUser.role === 'parent') && !isPastYearView;
 
   const [data, setData] = useState<FamilyLeagueDTO | null>(null);
   const [loading, setLoading] = useState(true);
@@ -282,6 +288,23 @@ export function LeaguePanel({ currentUser }: LeaguePanelProps) {
         </div>
       ) : data ? (
         <>
+          {isPastYearView &&
+            data.boards.studyHours.length === 0 &&
+            data.boards.gpa.length === 0 &&
+            data.boards.mostImproved.length === 0 &&
+            data.boards.streaks.length === 0 &&
+            data.boards.goalCrusher.length === 0 &&
+            data.profiles.every((p) => p.totalXp === 0 && p.weekHours === 0) && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-800 dark:bg-slate-900">
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  No records for this year
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  No verified GPA results or study hours were recorded in {viewYear ?? 'this academic year'}.
+                </p>
+              </div>
+            )}
+
           {/* Shared Family Goal */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-start justify-between gap-3">

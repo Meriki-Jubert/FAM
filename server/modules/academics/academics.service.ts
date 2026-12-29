@@ -23,6 +23,11 @@ import {
 import { syncAcademicTermDatesToWrapped } from '../wrapped/wrapped.service.js';
 import { canonicalSemesterName, normalizeAcademicYearKey } from '../wrapped/wrappedEngine.js';
 import {
+  normalizeSelectableYear,
+  parseAcademicYearStart,
+  syncCurrentProfileToYearHistory,
+} from './academicYearScope.js';
+import {
   buildCrossSemesterAttemptHistory,
   computeLocalCourseRiskLevel,
   courseCodeMatchKey,
@@ -307,7 +312,17 @@ export async function upsertStudentAcademicProfile(
     );
   }
 
-  return getStudentAcademicProfile(pool, studentId, nowMs);
+  const savedProfile = await getStudentAcademicProfile(pool, studentId, nowMs);
+  await syncCurrentProfileToYearHistory(pool, studentId, actorUserId, {
+    academicYear: savedProfile.academicYear,
+    institution: savedProfile.institution,
+    faculty: savedProfile.faculty,
+    department: savedProfile.department,
+    programLevel: savedProfile.programLevel,
+    specialization: savedProfile.specialization,
+  });
+
+  return savedProfile;
 }
 
 interface EnrolledCourseRow {
@@ -442,6 +457,12 @@ export async function listEnrolledCourses(
   return rowsRes.rows.map((r) => mapCourseRow(r, signals));
 }
 
+export interface SyncResetOutcome {
+  resultId: string | null;
+  wasVerified: boolean;
+  reason: 'course_synced' | 'ca_synced' | 'course_deleted' | null;
+}
+
 export async function upsertEnrolledCourse(
   pool: pg.Pool,
   studentId: string,
@@ -456,7 +477,7 @@ export async function upsertEnrolledCourse(
     source?: 'manual' | 'pdf';
     isUpcomingPreview?: boolean;
   },
-): Promise<EnrolledCourseDTO> {
+): Promise<{ course: EnrolledCourseDTO; sync: SyncResetOutcome | null }> {
   const code = normalizeCourseCode(input.courseCode);
   const id = crypto.randomUUID();
   const [res, signals] = await Promise.all([
@@ -492,10 +513,16 @@ export async function upsertEnrolledCourse(
   ]);
 
   const mapped = mapCourseRow(res.rows[0], signals);
+  let sync: SyncResetOutcome | null = null;
   if (!mapped.isUpcomingPreview) {
-    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    const outcome = await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    sync = {
+      resultId: outcome.resultId,
+      wasVerified: outcome.wasVerified,
+      reason: outcome.reason,
+    };
   }
-  return mapped;
+  return { course: mapped, sync };
 }
 
 export async function upsertEnrolledCoursesBatch(
@@ -514,10 +541,11 @@ export async function upsertEnrolledCoursesBatch(
       originSemesterLabel?: string | null;
     }>;
   },
-): Promise<EnrolledCourseDTO[]> {
+): Promise<{ courses: EnrolledCourseDTO[]; syncResets: SyncResetOutcome[] }> {
   const saved: EnrolledCourseDTO[] = [];
+  const syncResets: SyncResetOutcome[] = [];
   for (const c of input.courses) {
-    const row = await upsertEnrolledCourse(pool, studentId, {
+    const res = await upsertEnrolledCourse(pool, studentId, {
       academicYear: input.academicYear,
       semester: input.semester,
       courseCode: c.courseCode,
@@ -528,9 +556,12 @@ export async function upsertEnrolledCoursesBatch(
       source: input.source,
       isUpcomingPreview: input.isUpcomingPreview,
     });
-    saved.push(row);
+    saved.push(res.course);
+    if (res.sync?.wasVerified && res.sync.resultId) {
+      syncResets.push(res.sync);
+    }
   }
-  return saved;
+  return { courses: saved, syncResets };
 }
 
 export async function updateEnrolledCourse(
@@ -544,7 +575,7 @@ export async function updateEnrolledCourse(
     originSemesterLabel?: string | null;
     isUpcomingPreview?: boolean;
   },
-): Promise<EnrolledCourseDTO | null> {
+): Promise<{ course: EnrolledCourseDTO; sync: SyncResetOutcome | null } | null> {
   const existing = await pool.query<EnrolledCourseRow>(
     `SELECT * FROM enrolled_courses WHERE id = $1 AND student_id = $2`,
     [courseId, studentId],
@@ -577,17 +608,23 @@ export async function updateEnrolledCourse(
   ]);
 
   const mapped = mapCourseRow(upd.rows[0], signals);
+  let sync: SyncResetOutcome | null = null;
   if (!mapped.isUpcomingPreview) {
-    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    const outcome = await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    sync = {
+      resultId: outcome.resultId,
+      wasVerified: outcome.wasVerified,
+      reason: outcome.reason,
+    };
   }
-  return mapped;
+  return { course: mapped, sync };
 }
 
 export async function deleteEnrolledCourse(
   pool: pg.Pool,
   studentId: string,
   courseId: string,
-): Promise<boolean> {
+): Promise<{ deleted: boolean; sync: SyncResetOutcome | null }> {
   const res = await pool.query<{
     academic_year: string;
     semester: string;
@@ -600,16 +637,23 @@ export async function deleteEnrolledCourse(
   );
   const removed = res.rows[0];
   if (removed) {
-    await removeUngradedSyncedCourse(
+    const outcome = await removeUngradedSyncedCourse(
       pool,
       studentId,
       removed.academic_year,
       removed.semester,
       removed.course_code,
     );
-    return true;
+    return {
+      deleted: true,
+      sync: {
+        resultId: outcome.resultId,
+        wasVerified: outcome.wasVerified,
+        reason: outcome.wasVerified ? 'course_deleted' : null,
+      },
+    };
   }
-  return false;
+  return { deleted: false, sync: null };
 }
 
 export async function updateCourseCaMark(
@@ -622,7 +666,7 @@ export async function updateCourseCaMark(
     caMaxMark: number;
     note?: string | null;
   },
-): Promise<EnrolledCourseDTO | null> {
+): Promise<{ course: EnrolledCourseDTO; sync: SyncResetOutcome | null } | null> {
   if (input.caMark !== null && input.caMark > input.caMaxMark) {
     throw new Error(`CA mark (${input.caMark}) cannot exceed the CA maximum (${input.caMaxMark}).`);
   }
@@ -681,10 +725,16 @@ export async function updateCourseCaMark(
 
   const signals = await fetchCourseRiskSignals(pool, studentId);
   const mapped = mapCourseRow(updatedRow!, signals);
+  let sync: SyncResetOutcome | null = null;
   if (!mapped.isUpcomingPreview) {
-    await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    const outcome = await syncEnrolledCoursesToResult(pool, studentId, mapped.academicYear, mapped.semester);
+    sync = {
+      resultId: outcome.resultId,
+      wasVerified: outcome.wasVerified,
+      reason: outcome.wasVerified ? 'ca_synced' : null,
+    };
   }
-  return mapped;
+  return { course: mapped, sync };
 }
 
 export async function listCourseCaHistory(
@@ -763,7 +813,15 @@ export async function autoMatchStudentResultDraft(
 export async function getStudentAttemptHistory(
   pool: pg.Pool,
   studentId: string,
+  maxAcademicYear?: string | null,
 ): Promise<CourseAttemptHistoryGroup[]> {
+  const maxStart = parseAcademicYearStart(normalizeSelectableYear(maxAcademicYear));
+  const withinMaxYear = (yr: string | null | undefined): boolean => {
+    if (maxStart === null) return true;
+    const s = parseAcademicYearStart(yr);
+    return s !== null && s <= maxStart;
+  };
+
   const [verifiedRes, enrolledRes, resitRes] = await Promise.all([
     pool.query<{
       result_id: string;
@@ -828,6 +886,7 @@ export async function getStudentAttemptHistory(
 
   return buildCrossSemesterAttemptHistory({
     verifiedAttempts: verifiedRes.rows
+      .filter((v) => withinMaxYear(v.academic_year))
       .filter((v) => !(v.grade.trim() === '' && v.exam_mark === null && v.mark === null))
       .map((v) => {
         const gradeKey = v.grade.trim().toUpperCase();
@@ -849,7 +908,9 @@ export async function getStudentAttemptHistory(
         verifiedAt: v.verified_at ? v.verified_at.toISOString() : null,
       };
     }),
-    enrolledAttempts: enrolledRes.rows.map((e) => ({
+    enrolledAttempts: enrolledRes.rows
+      .filter((e) => withinMaxYear(e.academic_year))
+      .map((e) => ({
       id: e.id,
       academicYear: e.academic_year,
       semester: e.semester,

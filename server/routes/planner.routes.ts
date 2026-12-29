@@ -10,6 +10,7 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import { createReadOnlyYearGuard } from '../middleware/readOnlyYear.js';
 import {
   getAiAvailabilitySummary,
   type AiEnvConfig,
@@ -24,6 +25,7 @@ import { formatDoualaDateKey } from '../modules/focus/doualaTime.js';
 import {
   createPlannerDeadline,
   deletePlannerDeadline,
+  editPlanItemTime,
   generateAndSaveTodayPlan,
   getParentPlannerView,
   getStudentPlannerView,
@@ -83,19 +85,60 @@ const relaxSchema = z.object({
   durationMinutes: z.coerce.number().int().min(10).max(60).optional().default(25),
 });
 
+const mealSchema = z.object({
+  id: z.string().trim().min(1).max(64).optional(),
+  label: z.string().trim().min(1, 'Meal name is required.').max(60),
+  startTime: hhmmSchema,
+  endTime: hhmmSchema,
+});
+
+const weekdaySchoolWindowSchema = z.object({
+  enabled: z.boolean(),
+  startTime: hhmmSchema,
+  endTime: hhmmSchema,
+});
+
+const sessionWindowSchema = z.object({
+  startTime: hhmmSchema,
+  endTime: hhmmSchema,
+});
+
 const settingsSchema = z.object({
   usualLeaveTime: hhmmSchema,
   usualReturnTime: hhmmSchema,
   bedtime: hhmmSchema,
+  wakeTime: hhmmSchema.optional(),
+  weekdaySchoolHours: z.record(z.string(), weekdaySchoolWindowSchema).optional(),
+  meals: z.array(mealSchema).max(6).optional(),
+  preferredSessions: z.array(z.enum(['morning', 'afternoon', 'night'])).min(1).max(3).optional(),
+  sessionWindows: z
+    .object({
+      morning: sessionWindowSchema.optional(),
+      afternoon: sessionWindowSchema.optional(),
+      night: sessionWindowSchema.optional(),
+    })
+    .optional(),
+  preferredBlockMinutes: z.coerce.number().int().min(25).max(90).optional(),
   fixedCommitments: z.array(commitmentSchema).max(20).optional().default([]),
   relaxationActivities: z.array(relaxSchema).max(15).optional().default([]),
 });
 
 const checkinSchema = z.object({
+  dayType: z.enum(['school_day', 'free_day', 'weekend', 'holiday']).optional(),
   isSchoolDay: z.boolean(),
   returnTime: hhmmSchema.nullable().optional(),
   energy: z.enum(['low', 'ok', 'high']),
   heavyDay: z.boolean().optional().default(false),
+});
+
+const generatePlanSchema = z.object({
+  instruction: z.string().trim().max(300).nullable().optional(),
+  refresh: z.boolean().optional().default(false),
+});
+
+const editPlanItemTimeSchema = z.object({
+  startTime: hhmmSchema,
+  endTime: hhmmSchema,
 });
 
 const createDeadlineSchema = z.object({
@@ -151,6 +194,7 @@ export function createPlannerRouter(
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   // GET /api/planner?studentId=<uuid>
   // Student: full planner (settings, private check-in, exams, today's plan, adherence).
@@ -233,6 +277,17 @@ export function createPlannerRouter(
       usualLeaveTime: parsed.data.usualLeaveTime,
       usualReturnTime: parsed.data.usualReturnTime,
       bedtime: parsed.data.bedtime,
+      wakeTime: parsed.data.wakeTime,
+      weekdaySchoolHours: parsed.data.weekdaySchoolHours,
+      meals: parsed.data.meals?.map((m, idx) => ({
+        id: m.id || `meal-${idx + 1}`,
+        label: m.label,
+        startTime: m.startTime,
+        endTime: m.endTime,
+      })),
+      preferredSessions: parsed.data.preferredSessions,
+      sessionWindows: parsed.data.sessionWindows,
+      preferredBlockMinutes: parsed.data.preferredBlockMinutes,
       fixedCommitments: parsed.data.fixedCommitments.map((c) => ({
         id: c.id || crypto.randomUUID(),
         label: c.label,
@@ -255,6 +310,8 @@ export function createPlannerRouter(
       details: {
         usualReturnTime: settings.usualReturnTime,
         bedtime: settings.bedtime,
+        wakeTime: settings.wakeTime,
+        preferredBlockMinutes: settings.preferredBlockMinutes,
         commitmentCount: settings.fixedCommitments.length,
         relaxationCount: settings.relaxationActivities.length,
       },
@@ -282,24 +339,40 @@ export function createPlannerRouter(
     }
 
     const planDate = formatDoualaDateKey(Date.now());
+    const dayType = parsed.data.dayType ?? (parsed.data.isSchoolDay ? 'school_day' : 'free_day');
+    const isSchoolDay = dayType === 'school_day';
     const checkin = await upsertPlannerCheckin(pool, req.auth!.user.id, {
       planDate,
-      isSchoolDay: parsed.data.isSchoolDay,
-      returnTime: parsed.data.isSchoolDay ? parsed.data.returnTime ?? null : null,
+      dayType,
+      isSchoolDay,
+      returnTime: isSchoolDay ? parsed.data.returnTime ?? null : null,
       energy: parsed.data.energy,
       heavyDay: parsed.data.heavyDay,
     });
 
-    // Automatically regenerate today's plan from the fresh check-in
+    // Automatically regenerate today's plan from the fresh check-in (using AI when enabled + fallback rules)
     const { plan, suppressed } = await generateAndSaveTodayPlan(pool, req.auth!.user.id, {
       overrideCheckin: checkin,
+      aiEnv,
     });
 
     res.status(200).json({ checkin, plan, suppressed });
   }));
 
   router.post('/generate', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
-    const { plan, suppressed } = await generateAndSaveTodayPlan(pool, req.auth!.user.id);
+    const parsed = generatePlanSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid generate options.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const { plan, suppressed } = await generateAndSaveTodayPlan(pool, req.auth!.user.id, {
+      aiEnv,
+      instruction: parsed.data.instruction ?? null,
+      refresh: parsed.data.refresh || Boolean(parsed.data.instruction),
+    });
     res.status(200).json({ plan, suppressed });
   }));
 
@@ -431,6 +504,34 @@ export function createPlannerRouter(
       return;
     }
     res.status(200).json({ item: result.item });
+  }));
+
+  router.patch('/items/:itemId', requireRole(pool, 'student'), asyncHandler(async (req, res) => {
+    const idCheck = uuidSchema.safeParse(req.params.itemId);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'Invalid plan item ID.', code: 'VALIDATION_ERROR' });
+      return;
+    }
+    const parsed = editPlanItemTimeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message ?? 'Invalid start or end time.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+    const result = await editPlanItemTime(
+      pool,
+      req.auth!.user.id,
+      idCheck.data,
+      parsed.data.startTime,
+      parsed.data.endTime,
+    );
+    if (!result.ok) {
+      res.status(result.code === 'NOT_FOUND' ? 404 : 400).json({ error: result.error, code: result.code });
+      return;
+    }
+    res.status(200).json({ item: result.item, plannedStudyMinutes: result.plannedStudyMinutes });
   }));
 
   router.post('/suppressed/restore', requireRole(pool, 'student'), asyncHandler(async (req, res) => {

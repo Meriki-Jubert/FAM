@@ -21,9 +21,17 @@ import { ResultDetailView } from './ResultDetailView';
 
 interface ResultsPanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
+  viewYear?: string;
+  onYearsUpdated?: () => void;
 }
 
-export function ResultsPanel({ currentUser }: ResultsPanelProps) {
+export function ResultsPanel({
+  currentUser,
+  isPastYearView = false,
+  viewYear,
+  onYearsUpdated,
+}: ResultsPanelProps) {
   const [results, setResults] = useState<AcademicResultSummary[]>([]);
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [myScale, setMyScale] = useState<GradingScale | null>(null);
@@ -159,6 +167,7 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
       setSemester('');
       setPdfFile(null);
       await loadData();
+      onYearsUpdated?.();
       setSelectedResultId(res.result.id);
     } catch (err) {
       setUploadError(err instanceof ApiError ? err.message : 'Could not upload result PDF.');
@@ -172,8 +181,12 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
       <ResultDetailView
         resultId={selectedResultId}
         currentUser={currentUser}
+        isPastYearView={isPastYearView}
         onBack={() => setSelectedResultId(null)}
-        onChanged={() => void loadData()}
+        onChanged={() => {
+          void loadData();
+          onYearsUpdated?.();
+        }}
       />
     );
   }
@@ -197,7 +210,7 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
           </p>
         </div>
 
-        {currentUser.role === 'student' && (
+        {currentUser.role === 'student' && !isPastYearView && (
           <button
             type="button"
             onClick={() => {
@@ -311,12 +324,14 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
           <div className="p-8 text-center">
             <FileUp className="mx-auto h-7 w-7 text-slate-400" aria-hidden="true" />
             <p className="mt-3 text-sm font-medium text-slate-900 dark:text-slate-100">
-              No results found
+              {isPastYearView ? 'No records for this year' : 'No results found'}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {currentUser.role === 'student'
-                ? 'Upload your first examination result PDF to start entering grades.'
-                : 'No matching results are available for the selected filters.'}
+              {isPastYearView
+                ? `No examination results were recorded for ${viewYear ?? 'this academic year'}.`
+                : currentUser.role === 'student'
+                  ? 'Upload your first examination result PDF to start entering grades.'
+                  : 'No matching results are available for the selected filters.'}
             </p>
           </div>
         ) : (
@@ -358,13 +373,20 @@ export function ResultsPanel({ currentUser }: ResultsPanelProps) {
                   className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${
                     r.status === 'verified'
                       ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-amber-700 dark:text-amber-400'
+                      : r.awaitingResults
+                        ? 'text-slate-600 dark:text-slate-300'
+                        : 'text-amber-700 dark:text-amber-400'
                   }`}
                 >
                   {r.status === 'verified' ? (
                     <>
                       <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                       <span>Verified</span>
+                    </>
+                  ) : r.awaitingResults ? (
+                    <>
+                      <Clock className="h-4 w-4" aria-hidden="true" />
+                      <span>Awaiting results</span>
                     </>
                   ) : (
                     <>

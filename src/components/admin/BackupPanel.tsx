@@ -111,7 +111,7 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
 
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
-  const [resetSafetyBackup, setResetSafetyBackup] = useState(true);
+  const [resetPassword, setResetPassword] = useState('');
   const [resetKeepAiProviders, setResetKeepAiProviders] = useState(true);
   const [resetKeepGradingScales, setResetKeepGradingScales] = useState(true);
   const [resetting, setResetting] = useState(false);
@@ -359,15 +359,15 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
 
   const openResetModal = () => {
     setResetConfirmText('');
+    setResetPassword('');
     setResetModalError(null);
-    setResetSafetyBackup(Boolean(data?.isWritable));
     setResetKeepAiProviders(true);
     setResetKeepGradingScales(true);
     setShowResetModal(true);
   };
 
   const handleConfirmReset = async () => {
-    if (resetConfirmText !== 'RESET') return;
+    if (resetConfirmText !== 'RESET' || !resetPassword.trim() || !data?.isWritable) return;
     setResetting(true);
     setResetModalError(null);
     setFeedback(null);
@@ -379,13 +379,14 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
         method: 'POST',
         body: JSON.stringify({
           confirmText: 'RESET',
-          createSafetyBackup: resetSafetyBackup,
+          currentPassword: resetPassword,
           keepAiProviders: resetKeepAiProviders,
           keepGradingScales: resetKeepGradingScales,
         }),
       });
       setShowResetModal(false);
       setResetConfirmText('');
+      setResetPassword('');
       setLastResetResult(res.result);
       setLastRestoreResult(null);
       setFeedback({
@@ -1119,23 +1120,14 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
               </div>
 
               <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-800/40">
-                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={resetSafetyBackup}
-                    disabled={!isWritable || resetting}
-                    onChange={(e) => setResetSafetyBackup(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0F2942]"
-                  />
-                  <span>
-                    <span className="font-semibold">Create a safety backup before resetting</span>
-                    <span className="block text-slate-500 dark:text-slate-400">
-                      {isWritable
-                        ? 'Saves a full snapshot beforehand so you can restore later if needed.'
-                        : 'Unavailable while /app/backups is mounted read-only.'}
-                    </span>
-                  </span>
-                </label>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                  <p className="font-semibold">Mandatory safety backup</p>
+                  <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                    {isWritable
+                      ? 'A full safety snapshot is always created before any table or file is cleared. If the safety backup fails, the reset aborts.'
+                      : 'Unavailable while /app/backups is read-only. System reset is blocked until backups are writable.'}
+                  </p>
+                </div>
 
                 <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-800 dark:text-slate-200">
                   <input
@@ -1170,17 +1162,29 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
                 </label>
               </div>
 
-              <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 dark:border-red-900/60 dark:bg-red-950/35">
+              <div className="space-y-3 rounded-xl border border-red-200 bg-red-50/70 p-3.5 dark:border-red-900/60 dark:bg-red-950/35">
                 <p className="text-xs font-semibold text-red-900 dark:text-red-200">
                   This clears all non-admin records and uploaded files immediately.
                 </p>
-                <label className="mt-2 block text-xs text-red-800 dark:text-red-300">
+                <label className="block text-xs text-red-800 dark:text-red-300">
+                  Enter your current administrator password:
+                  <input
+                    type="password"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    disabled={resetting || !isWritable}
+                    placeholder="Current admin password"
+                    autoComplete="current-password"
+                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-red-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:outline-none dark:border-red-800 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+                <label className="block text-xs text-red-800 dark:text-red-300">
                   Type <span className="font-mono font-bold">RESET</span> to confirm:
                   <input
                     type="text"
                     value={resetConfirmText}
                     onChange={(e) => setResetConfirmText(e.target.value)}
-                    disabled={resetting}
+                    disabled={resetting || !isWritable}
                     placeholder="RESET"
                     autoComplete="off"
                     className="mt-1.5 min-h-[44px] w-full rounded-xl border border-red-300 bg-white px-3 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:outline-none dark:border-red-800 dark:bg-slate-950 dark:text-slate-100"
@@ -1210,7 +1214,7 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
               <button
                 type="button"
                 onClick={() => void handleConfirmReset()}
-                disabled={resetConfirmText !== 'RESET' || resetting}
+                disabled={!isWritable || !resetPassword.trim() || resetConfirmText !== 'RESET' || resetting}
                 className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-red-700 px-5 text-sm font-semibold text-white transition-colors hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500"
               >
                 {resetting ? (

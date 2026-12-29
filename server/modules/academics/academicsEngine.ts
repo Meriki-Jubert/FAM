@@ -494,9 +494,11 @@ export function buildCrossSemesterAttemptHistory(input: {
     const saved = savedKey ? input.savedResits[savedKey] : undefined;
 
     const autoPassed = Boolean(latestVerified?.earnsCredit);
+    const nonPassedSavedStatus =
+      saved?.status === 'registered' || saved?.status === 'pending' ? saved.status : null;
     const effectiveStatus: CourseAttemptHistoryGroup['effectiveStatus'] = autoPassed
       ? 'passed'
-      : saved?.status ?? (eList.length > 0 ? 'registered' : 'pending');
+      : nonPassedSavedStatus ?? (eList.length > 0 ? 'registered' : 'pending');
 
     const inferredKind: 'resit' | 'carry_over' =
       saved?.kind ??

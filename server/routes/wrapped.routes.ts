@@ -8,6 +8,11 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
+import { normalizeSelectableYear } from '../modules/academics/academicYearScope.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 import {
@@ -17,7 +22,6 @@ import {
   getWrappedReportForPeriod,
   listWrappedAvailableAcademicYears,
   listWrappedPeriodsForStudent,
-  syncAcademicTermDatesToWrapped,
   updateWrappedPeriod,
 } from '../modules/wrapped/wrapped.service.js';
 import { FOCUS_TIMEZONE } from '../modules/focus/doualaTime.js';
@@ -56,21 +60,13 @@ const updatePeriodSchema = z.object({
   semesterName: semesterEnumSchema.nullable().optional(),
 });
 
-function formatWrappedDateKey(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  if (typeof value === 'string') return value.slice(0, 10);
-  const y = value.getUTCFullYear();
-  const m = String(value.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(value.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 export function createWrappedRouter(
   pool: pg.Pool,
   requireAuth: ReturnType<typeof createAuthMiddleware>,
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   // GET /api/wrapped?studentId=<uuid>&periodId=<uuid>&preview=1
   router.get('/', asyncHandler(async (req, res) => {
@@ -151,42 +147,22 @@ export function createWrappedRouter(
     }
 
     // Auto-sync any active semester dates saved in Academics if that semester isn't in Wrapped yet
-    const profDatesRes = await pool.query<{
-      academic_year: string | null;
-      semester: string | null;
-      term_start_date: Date | string | null;
-      term_end_date: Date | string | null;
-    }>(
-      `SELECT academic_year, semester, term_start_date, term_end_date
-       FROM student_academic_profiles
-       WHERE student_id = $1
-       LIMIT 1`,
-      [targetStudentId],
-    );
-    const profDates = profDatesRes.rows[0];
-    if (profDates?.academic_year && profDates.semester && profDates.term_start_date && profDates.term_end_date) {
-      await syncAcademicTermDatesToWrapped(pool, {
-        studentId: targetStudentId,
-        academicYear: profDates.academic_year,
-        semester: profDates.semester,
-        startDate: formatWrappedDateKey(profDates.term_start_date),
-        endDate: formatWrappedDateKey(profDates.term_end_date),
-        actorUserId: viewer.id,
-        overwriteExisting: false,
-      }).catch(() => null);
-    }
-
-    const periods = await listWrappedPeriodsForStudent(pool, targetStudentId);
+    const allPeriods = await listWrappedPeriodsForStudent(pool, targetStudentId);
     const availableAcademicYears = await listWrappedAvailableAcademicYears(
       pool,
       targetStudentId,
-      periods,
+      allPeriods,
     );
+
+    const viewYearFilter = normalizeSelectableYear(extractRequestedViewYear(req));
+    const periods = viewYearFilter
+      ? allPeriods.filter((p) => normalizeAcademicYearKey(p.academicYear) === viewYearFilter)
+      : allPeriods;
 
     const rawAcademicYear =
       typeof req.query.academicYear === 'string' && req.query.academicYear.trim()
         ? normalizeAcademicYearKey(req.query.academicYear)
-        : null;
+        : viewYearFilter;
     const rawSemester =
       typeof req.query.semester === 'string' && req.query.semester.trim()
         ? canonicalSemesterName(req.query.semester)
@@ -227,7 +203,7 @@ export function createWrappedRouter(
       timezone: FOCUS_TIMEZONE,
       students,
       selectedStudentId: targetStudentId,
-      availableAcademicYears,
+      availableAcademicYears: viewYearFilter ? [viewYearFilter] : availableAcademicYears,
       periods,
       report,
     });

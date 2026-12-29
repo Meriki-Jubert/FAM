@@ -8,6 +8,10 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import {
   addCustomFocusCourse,
@@ -69,6 +73,7 @@ export function createFocusRouter(
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   // GET /api/focus?studentId=<uuid>
   // Student: own only. Parent: linked students only (read-only + live statuses). Admin: any student.
@@ -96,7 +101,8 @@ export function createFocusRouter(
         });
         return;
       }
-      const data = await getStudentFocusReport(pool, viewer.id);
+      const viewYear = extractRequestedViewYear(req);
+      const data = await getStudentFocusReport(pool, viewer.id, Date.now(), viewYear);
       res.status(200).json({ students: [], liveStatuses: [], data });
       return;
     }
@@ -131,8 +137,11 @@ export function createFocusRouter(
       targetStudentId = students[0]?.id ?? null;
     }
 
+    const viewYear = extractRequestedViewYear(req);
     const liveStatuses = await getStudentLiveStatuses(pool, students);
-    const data = targetStudentId ? await getStudentFocusReport(pool, targetStudentId) : null;
+    const data = targetStudentId
+      ? await getStudentFocusReport(pool, targetStudentId, Date.now(), viewYear)
+      : null;
     res.status(200).json({ students, liveStatuses, data });
   }));
 

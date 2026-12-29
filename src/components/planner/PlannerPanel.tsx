@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileUp,
   HelpCircle,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -25,13 +26,18 @@ import { ApiError, apiRequest } from '../../lib/api';
 import type {
   NaturalPlannerDraft,
   ParentPlannerViewDTO,
+  PlannerDayType,
   PlannerDeadlineDTO,
   PlannerDeadlineKind,
   PlannerEnergyLevel,
   PlannerFixedCommitment,
   PlannerInsightsDTO,
+  PlannerMealWindow,
   PlannerPlanItemDTO,
   PlannerRelaxationActivity,
+  PlannerSessionPeriod,
+  PlannerSessionWindowMap,
+  PlannerWeekdaySchoolHoursMap,
   StudentPlannerViewDTO,
   StudentSummary,
   TimetableExamDraftRow,
@@ -39,6 +45,26 @@ import type {
 } from '../../types';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_FULL_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SESSION_META: Array<{ key: PlannerSessionPeriod; label: string; hint: string }> = [
+  { key: 'morning', label: 'Morning', hint: 'Early study window' },
+  { key: 'afternoon', label: 'Afternoon', hint: 'Midday / after school' },
+  { key: 'night', label: 'Night', hint: 'Evening before bedtime' },
+];
+const DEFAULT_WEEKDAY_SCHOOL_HOURS: PlannerWeekdaySchoolHoursMap = {
+  '0': { enabled: false, startTime: '07:30', endTime: '15:30' },
+  '1': { enabled: true, startTime: '07:30', endTime: '15:30' },
+  '2': { enabled: true, startTime: '07:30', endTime: '15:30' },
+  '3': { enabled: true, startTime: '07:30', endTime: '15:30' },
+  '4': { enabled: true, startTime: '07:30', endTime: '15:30' },
+  '5': { enabled: true, startTime: '07:30', endTime: '15:30' },
+  '6': { enabled: false, startTime: '07:30', endTime: '15:30' },
+};
+const DEFAULT_SESSION_WINDOWS: PlannerSessionWindowMap = {
+  morning: { startTime: '07:00', endTime: '12:00' },
+  afternoon: { startTime: '12:00', endTime: '18:00' },
+  night: { startTime: '18:00', endTime: '22:30' },
+};
 
 function daysUntilLabel(todayDate: string, dueDate: string): { text: string; urgent: boolean } {
   const f = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayDate);
@@ -85,11 +111,19 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
   const [parentView, setParentView] = useState<ParentPlannerViewDTO | null>(null);
 
   // Student check-in form state
-  const [isSchoolDay, setIsSchoolDay] = useState(true);
+  const [dayType, setDayType] = useState<PlannerDayType>('school_day');
+  const isSchoolDay = dayType === 'school_day';
   const [returnTime, setReturnTime] = useState('15:30');
   const [energy, setEnergy] = useState<PlannerEnergyLevel>('ok');
   const [heavyDay, setHeavyDay] = useState(false);
   const [savingCheckin, setSavingCheckin] = useState(false);
+
+  // Plan tweak / regenerate & inline edit time
+  const [customInstruction, setCustomInstruction] = useState('');
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editStartTime, setEditStartTime] = useState('');
+  const [editEndTime, setEditEndTime] = useState('');
+  const [savingEditTime, setSavingEditTime] = useState(false);
 
   // Active sub-section for students
   const [activeSection, setActiveSection] = useState<'today' | 'exams' | 'settings'>('today');
@@ -106,12 +140,29 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
   const [savingExam, setSavingExam] = useState(false);
 
   // Routine settings state
+  const [wakeTime, setWakeTime] = useState('06:30');
   const [usualLeaveTime, setUsualLeaveTime] = useState('07:30');
   const [usualReturnTime, setUsualReturnTime] = useState('15:30');
   const [bedtime, setBedtime] = useState('22:00');
+  const [weekdaySchoolHours, setWeekdaySchoolHours] = useState<PlannerWeekdaySchoolHoursMap>(
+    DEFAULT_WEEKDAY_SCHOOL_HOURS,
+  );
+  const [meals, setMeals] = useState<PlannerMealWindow[]>([]);
+  const [preferredSessions, setPreferredSessions] = useState<PlannerSessionPeriod[]>([
+    'morning',
+    'afternoon',
+    'night',
+  ]);
+  const [sessionWindows, setSessionWindows] = useState<PlannerSessionWindowMap>(DEFAULT_SESSION_WINDOWS);
+  const [preferredBlockMinutes, setPreferredBlockMinutes] = useState(45);
   const [commitments, setCommitments] = useState<PlannerFixedCommitment[]>([]);
   const [relaxActivities, setRelaxActivities] = useState<PlannerRelaxationActivity[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  // New meal inline inputs
+  const [newMealLabel, setNewMealLabel] = useState('');
+  const [newMealStart, setNewMealStart] = useState('12:30');
+  const [newMealEnd, setNewMealEnd] = useState('13:15');
 
   // New commitment inline inputs
   const [newCommitLabel, setNewCommitLabel] = useState('');
@@ -173,13 +224,28 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
 
       if (res.studentView) {
         const sv = res.studentView;
+        setWakeTime(sv.settings.wakeTime ?? '06:30');
         setUsualLeaveTime(sv.settings.usualLeaveTime);
         setUsualReturnTime(sv.settings.usualReturnTime);
         setBedtime(sv.settings.bedtime);
+        setWeekdaySchoolHours(sv.settings.weekdaySchoolHours ?? DEFAULT_WEEKDAY_SCHOOL_HOURS);
+        setMeals(sv.settings.meals ?? []);
+        setPreferredSessions(
+          sv.settings.preferredSessions?.length
+            ? sv.settings.preferredSessions
+            : ['morning', 'afternoon', 'night'],
+        );
+        setSessionWindows(sv.settings.sessionWindows ?? DEFAULT_SESSION_WINDOWS);
+        setPreferredBlockMinutes(sv.settings.preferredBlockMinutes ?? 45);
         setCommitments(sv.settings.fixedCommitments);
         setRelaxActivities(sv.settings.relaxationActivities);
 
-        setIsSchoolDay(sv.checkin?.isSchoolDay ?? sv.defaultIsSchoolDay);
+        const inferredDefaultDayType: PlannerDayType = sv.academicContext?.effectiveHoliday.isHoliday
+          ? 'holiday'
+          : sv.defaultIsSchoolDay
+            ? 'school_day'
+            : 'weekend';
+        setDayType(sv.checkin?.dayType ?? inferredDefaultDayType);
         setReturnTime(sv.checkin?.returnTime ?? sv.settings.usualReturnTime);
         setEnergy(sv.checkin?.energy ?? 'ok');
         setHeavyDay(sv.checkin?.heavyDay ?? false);
@@ -207,13 +273,14 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       await apiRequest('/api/planner/checkin', {
         method: 'PUT',
         body: JSON.stringify({
+          dayType,
           isSchoolDay,
           returnTime: isSchoolDay ? returnTime : null,
           energy,
           heavyDay,
         }),
       });
-      setNotice({ tone: 'success', text: "Today's plan updated based on your check-in." });
+      setNotice({ tone: 'success', text: "Today's session plan updated based on your check-in." });
       await loadPlanner();
     } catch (err) {
       setNotice({
@@ -225,12 +292,24 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
     }
   };
 
-  const handleRegeneratePlan = async () => {
+  const handleRegeneratePlan = async (instruction?: string) => {
     setSavingCheckin(true);
     setNotice(null);
     try {
-      await apiRequest('/api/planner/generate', { method: 'POST', body: '{}' });
-      setNotice({ tone: 'success', text: "Today's study plan refreshed." });
+      const trimmed = instruction?.trim() ?? '';
+      await apiRequest('/api/planner/generate', {
+        method: 'POST',
+        body: JSON.stringify(
+          trimmed
+            ? { instruction: trimmed, refresh: true }
+            : { refresh: true },
+        ),
+      });
+      if (trimmed) setCustomInstruction('');
+      setNotice({
+        tone: 'success',
+        text: trimmed ? `Schedule updated ("${trimmed}").` : "Today's study plan refreshed.",
+      });
       await loadPlanner();
     } catch (err) {
       setNotice({
@@ -239,6 +318,29 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       });
     } finally {
       setSavingCheckin(false);
+    }
+  };
+
+  const handleSaveItemTime = async (item: PlannerPlanItemDTO, e: FormEvent) => {
+    e.preventDefault();
+    if (!editStartTime || !editEndTime) return;
+    setSavingEditTime(true);
+    setNotice(null);
+    try {
+      await apiRequest(`/api/planner/items/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ startTime: editStartTime, endTime: editEndTime }),
+      });
+      setEditingItemId(null);
+      setNotice({ tone: 'success', text: `Updated time for ${item.title}.` });
+      await loadPlanner();
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not update block time.',
+      });
+    } finally {
+      setSavingEditTime(false);
     }
   };
 
@@ -374,14 +476,21 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       await apiRequest('/api/planner/settings', {
         method: 'PUT',
         body: JSON.stringify({
+          wakeTime,
           usualLeaveTime,
           usualReturnTime,
           bedtime,
+          weekdaySchoolHours,
+          meals,
+          preferredSessions:
+            preferredSessions.length > 0 ? preferredSessions : ['morning', 'afternoon', 'night'],
+          sessionWindows,
+          preferredBlockMinutes: Math.min(90, Math.max(25, Number(preferredBlockMinutes) || 45)),
           fixedCommitments: commitments,
           relaxationActivities: relaxActivities,
         }),
       });
-      setNotice({ tone: 'success', text: 'Routine settings saved.' });
+      setNotice({ tone: 'success', text: 'Routine & session settings saved.' });
       await loadPlanner();
     } catch (err) {
       setNotice({
@@ -391,6 +500,20 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const addMeal = () => {
+    if (!newMealLabel.trim()) return;
+    setMeals((prev) => [
+      ...prev,
+      {
+        id: `meal-${Date.now()}`,
+        label: newMealLabel.trim(),
+        startTime: newMealStart,
+        endTime: newMealEnd,
+      },
+    ]);
+    setNewMealLabel('');
   };
 
   const addCommitment = () => {
@@ -845,7 +968,7 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
             Adaptive Study Planner
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            {studentView.todayDate} ({studentView.timezone}) · 25–50 min blocks, rest after school, nothing after bedtime ({studentView.settings.bedtime}).
+            {studentView.todayDate} ({studentView.timezone}) · Session-based schedule ({studentView.settings.preferredBlockMinutes} min blocks), meals &amp; rest protected, nothing after bedtime ({studentView.settings.bedtime}).
           </p>
         </div>
 
@@ -1051,28 +1174,25 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                   Day type
                 </span>
                 <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-700 dark:bg-slate-950">
-                  <button
-                    type="button"
-                    onClick={() => setIsSchoolDay(true)}
-                    className={`min-h-[38px] rounded-lg text-xs font-semibold ${
-                      isSchoolDay
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    School day
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsSchoolDay(false)}
-                    className={`min-h-[38px] rounded-lg text-xs font-semibold ${
-                      !isSchoolDay
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Free day
-                  </button>
+                  {([
+                    { value: 'school_day', label: 'School day' },
+                    { value: 'free_day', label: 'Free day' },
+                    { value: 'weekend', label: 'Weekend' },
+                    { value: 'holiday', label: 'Holiday' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setDayType(opt.value)}
+                      className={`min-h-[34px] rounded-lg text-xs font-semibold transition-colors ${
+                        dayType === opt.value
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1081,7 +1201,7 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                   htmlFor="checkin-return-time"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  {isSchoolDay ? 'Return time home' : 'Start time'}
+                  {isSchoolDay ? 'Return time home' : 'Study target'}
                 </label>
                 {isSchoolDay ? (
                   <input
@@ -1093,7 +1213,11 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                   />
                 ) : (
                   <p className="mt-1.5 flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
-                    Flexible (max 5h study)
+                    {dayType === 'holiday'
+                      ? 'Holiday pace (~2.5–3.5h, max 5h)'
+                      : dayType === 'weekend'
+                        ? 'Weekend pace (~2.5–3.5h, max 5h)'
+                        : 'Free day (~2.5–3.5h, max 5h)'}
                   </p>
                 )}
               </div>
@@ -1200,9 +1324,27 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                 </div>
               )}
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Today&apos;s Plan
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Today&apos;s Plan
+                </h2>
+                {studentView.plan && (
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      studentView.plan.planSource === 'ai'
+                        ? 'text-blue-700 dark:text-blue-300'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    · {studentView.plan.planSource === 'ai' ? 'AI schedule' : 'Rule schedule'}
+                  </span>
+                )}
+                {studentView.plan?.lastInstruction && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    · &ldquo;{studentView.plan.lastInstruction}&rdquo;
+                  </span>
+                )}
+              </div>
               {studentView.plan && (
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -1224,6 +1366,58 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                 </div>
               )}
             </div>
+
+            {studentView.plan && (
+              <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:flex-row sm:items-center dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                    Tweak:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingCheckin}
+                    onClick={() => void handleRegeneratePlan('Make it lighter')}
+                    className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Lighter
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCheckin}
+                    onClick={() => void handleRegeneratePlan('Move study blocks to night')}
+                    className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Move to night
+                  </button>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (customInstruction.trim()) {
+                      void handleRegeneratePlan(customInstruction.trim());
+                    }
+                  }}
+                  className="flex flex-1 gap-2"
+                >
+                  <input
+                    type="text"
+                    value={customInstruction}
+                    onChange={(e) => setCustomInstruction(e.target.value)}
+                    placeholder="Ask for a tweak (e.g. 'Focus on CEC301 this morning')"
+                    maxLength={280}
+                    className="min-h-[36px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingCheckin || !customInstruction.trim()}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#0F2942] px-3 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    Update
+                  </button>
+                </form>
+              </div>
+            )}
 
             {studentView.plan && (studentView.plan.aiWhySummary || insightsFallbackNote) && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900/70">
@@ -1263,117 +1457,202 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
 
             {!studentView.plan ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-                Complete the quick check-in above to build your study blocks for today.
+                Complete the quick check-in above to build your study sessions for today.
               </div>
             ) : studentView.plan.items.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
                 {studentView.plan.summaryNote || 'No study blocks left before bedtime today.'}
               </div>
             ) : (
-              <div className="space-y-3">
-                {studentView.plan.items.map((item) => {
-                  const isStudy = item.itemType === 'study';
-                  const isRelax = item.itemType === 'relax';
-                  const isActionable = (isStudy || isRelax) && item.status === 'pending';
-                  const busy = itemBusyId === item.id;
+              <div className="space-y-5">
+                {([
+                  { key: 'morning', heading: 'Morning Session', fallbackOrder: 0 },
+                  { key: 'afternoon', heading: 'Afternoon Session', fallbackOrder: 1 },
+                  { key: 'night', heading: 'Night Session', fallbackOrder: 2 },
+                  { key: null, heading: 'Flexible / Rest Window', fallbackOrder: 3 },
+                ] as Array<{ key: PlannerSessionPeriod | null; heading: string; fallbackOrder: number }>).map((group) => {
+                  const groupItems = studentView.plan!.items.filter((item) => {
+                    if (group.key === null) return !item.sessionPeriod;
+                    return item.sessionPeriod === group.key;
+                  });
+                  if (groupItems.length === 0) return null;
+                  const studyMins = groupItems
+                    .filter((i) => i.itemType === 'study')
+                    .reduce((acc, i) => acc + i.durationMinutes, 0);
+                  const sessionWin = group.key ? studentView.settings.sessionWindows?.[group.key] : null;
                   return (
-                    <article
-                      key={item.id}
-                      className={`rounded-2xl border p-4 transition-colors ${
-                        item.status === 'dismissed'
-                          ? 'border-slate-200 bg-slate-50/70 opacity-60 dark:border-slate-800 dark:bg-slate-900/40'
-                          : isStudy
-                            ? 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900'
-                            : isRelax
-                              ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/25'
-                              : 'border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-900/60'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums dark:text-slate-300">
-                              {item.startTime} – {item.endTime}
-                            </span>
-                            <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                              {item.durationMinutes} min
-                            </span>
-                            <span
-                              className={`text-xs font-semibold ${
-                                isStudy
-                                  ? 'text-[#0F2942] dark:text-blue-400'
-                                  : isRelax
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {itemTypeLabel(item.itemType)}
-                            </span>
-                            {item.status !== 'pending' && (
-                              <span className="text-xs font-semibold capitalize text-slate-600 dark:text-slate-300">
-                                · {item.status}
-                              </span>
-                            )}
-                          </div>
-
-                          <h3 className="mt-1 flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            {!isStudy && (
-                              <Coffee className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-                            )}
-                            <span>{item.title}</span>
-                          </h3>
-                          {item.suggestedTopic && (
-                            <p className="mt-1 text-xs font-medium text-[#0F2942] dark:text-blue-300">
-                              Suggested topic: {item.suggestedTopic}
-                            </p>
-                          )}
-                          {item.reason && (
-                            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                              Why: {item.reason}
-                            </p>
-                          )}
-                        </div>
-
-                        {isActionable && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleItemAction(item, 'accept')}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
-                            >
-                              {isStudy ? (
-                                <>
-                                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Accept &amp; start
-                                </>
-                              ) : (
-                                <>
-                                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Accept
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleItemAction(item, 'postpone')}
-                              className="min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                            >
-                              Postpone
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleItemAction(item, 'dismiss')}
-                              className="min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
-                            >
-                              Dismiss
-                            </button>
-                          </div>
+                    <div key={group.heading} className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1.5 dark:border-slate-800">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {group.heading}
+                          {sessionWin ? ` (${sessionWin.startTime}–${sessionWin.endTime})` : ''}
+                        </h3>
+                        {studyMins > 0 && (
+                          <span className="font-mono text-xs font-medium text-slate-600 tabular-nums dark:text-slate-400">
+                            {studyMins} min study
+                          </span>
                         )}
                       </div>
-                    </article>
+                      <div className="space-y-2.5">
+                        {groupItems.map((item) => {
+                          const isStudy = item.itemType === 'study';
+                          const isRelax = item.itemType === 'relax';
+                          const isActionable = (isStudy || isRelax) && item.status === 'pending';
+                          const busy = itemBusyId === item.id;
+                          const isEditingTime = editingItemId === item.id;
+                          return (
+                            <article
+                              key={item.id}
+                              className={`rounded-2xl border p-4 transition-colors ${
+                                item.status === 'dismissed'
+                                  ? 'border-slate-200 bg-slate-50/70 opacity-60 dark:border-slate-800 dark:bg-slate-900/40'
+                                  : isStudy
+                                    ? 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900'
+                                    : isRelax
+                                      ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/25'
+                                      : 'border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-900/60'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums dark:text-slate-300">
+                                      {item.startTime} – {item.endTime}
+                                    </span>
+                                    <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                                      {item.durationMinutes} min
+                                    </span>
+                                    <span
+                                      className={`text-xs font-semibold ${
+                                        isStudy
+                                          ? 'text-[#0F2942] dark:text-blue-400'
+                                          : isRelax
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {itemTypeLabel(item.itemType)}
+                                    </span>
+                                    {item.status !== 'pending' && (
+                                      <span className="text-xs font-semibold capitalize text-slate-600 dark:text-slate-300">
+                                        · {item.status}
+                                      </span>
+                                    )}
+                                    {!isEditingTime && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingItemId(item.id);
+                                          setEditStartTime(item.startTime);
+                                          setEditEndTime(item.endTime);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                                        Edit time
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {isEditingTime && (
+                                    <form
+                                      onSubmit={(e) => void handleSaveItemTime(item, e)}
+                                      className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-950"
+                                    >
+                                      <input
+                                        type="time"
+                                        value={editStartTime}
+                                        onChange={(e) => setEditStartTime(e.target.value)}
+                                        aria-label="Block start time"
+                                        className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                      />
+                                      <span className="text-xs text-slate-400">to</span>
+                                      <input
+                                        type="time"
+                                        value={editEndTime}
+                                        onChange={(e) => setEditEndTime(e.target.value)}
+                                        aria-label="Block end time"
+                                        className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                      />
+                                      <button
+                                        type="submit"
+                                        disabled={savingEditTime}
+                                        className="min-h-[34px] rounded-lg bg-[#0F2942] px-3 text-xs font-semibold text-white disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                                      >
+                                        {savingEditTime ? 'Saving...' : 'Save'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingItemId(null)}
+                                        className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-xs text-slate-600 dark:border-slate-700 dark:text-slate-300"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </form>
+                                  )}
+
+                                  <h4 className="mt-1 flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    {!isStudy && (
+                                      <Coffee className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+                                    )}
+                                    <span>{item.title}</span>
+                                  </h4>
+                                  {item.suggestedTopic && (
+                                    <p className="mt-1 text-xs font-medium text-[#0F2942] dark:text-blue-300">
+                                      Topic: {item.suggestedTopic}
+                                    </p>
+                                  )}
+                                  {item.reason && (
+                                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                                      Why: {item.reason}
+                                    </p>
+                                  )}
+                                </div>
+
+                                {isActionable && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleItemAction(item, 'accept')}
+                                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-50 dark:bg-blue-500 dark:text-slate-950"
+                                    >
+                                      {isStudy ? (
+                                        <>
+                                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                                          Accept &amp; start
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                          Accept
+                                        </>
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleItemAction(item, 'postpone')}
+                                      className="min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                                    >
+                                      Postpone
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleItemAction(item, 'dismiss')}
+                                      className="min-h-[38px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                                    >
+                                      Dismiss
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
@@ -1807,20 +2086,35 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
         >
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              My Routine Settings
+              My Routine &amp; Session Preferences
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Used to build your daily study plan. Nothing is ever scheduled during fixed commitments or after bedtime.
+              Used to build your daily Morning, Afternoon, and Night sessions. Meals, school hours, fixed commitments, and bedtime are always protected.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <label
+                htmlFor="set-wake"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Wake time
+              </label>
+              <input
+                id="set-wake"
+                type="time"
+                value={wakeTime}
+                onChange={(e) => setWakeTime(e.target.value)}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
             <div>
               <label
                 htmlFor="set-leave"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                Usual leave time
+                Default school start
               </label>
               <input
                 id="set-leave"
@@ -1835,7 +2129,7 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                 htmlFor="set-return"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                Usual return time
+                Default school return
               </label>
               <input
                 id="set-return"
@@ -1859,6 +2153,226 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                 onChange={(e) => setBedtime(e.target.value)}
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
+            </div>
+            <div>
+              <label
+                htmlFor="set-block-minutes"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Preferred block (25–90m)
+              </label>
+              <input
+                id="set-block-minutes"
+                type="number"
+                min={25}
+                max={90}
+                step={5}
+                value={preferredBlockMinutes}
+                onChange={(e) => setPreferredBlockMinutes(Number(e.target.value))}
+                className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono text-sm text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* Preferred Sessions & Session Windows */}
+          <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Preferred Study Sessions &amp; Windows
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Pick which sessions you like studying in and adjust their start/end times.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+              {SESSION_META.map(({ key, label, hint }) => {
+                const enabled = preferredSessions.includes(key);
+                const win = sessionWindows[key] ?? DEFAULT_SESSION_WINDOWS[key];
+                return (
+                  <div
+                    key={key}
+                    className={`rounded-xl border p-3 ${
+                      enabled
+                        ? 'border-[#0F2942]/40 bg-slate-50 dark:border-blue-500/40 dark:bg-slate-950/60'
+                        : 'border-slate-200 bg-white opacity-70 dark:border-slate-800 dark:bg-slate-950/30'
+                    }`}
+                  >
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <span>
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {label}
+                        </span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          {hint}
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        onChange={() =>
+                          setPreferredSessions((prev) =>
+                            prev.includes(key)
+                              ? prev.length > 1
+                                ? prev.filter((s) => s !== key)
+                                : prev
+                              : [...prev, key],
+                          )
+                        }
+                        className="h-4 w-4 rounded border-slate-300 text-[#0F2942]"
+                      />
+                    </label>
+                    <div className="mt-2.5 grid grid-cols-2 gap-2">
+                      <input
+                        type="time"
+                        value={win.startTime}
+                        onChange={(e) =>
+                          setSessionWindows((prev) => ({
+                            ...prev,
+                            [key]: { ...win, startTime: e.target.value },
+                          }))
+                        }
+                        aria-label={`${label} window start`}
+                        className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="time"
+                        value={win.endTime}
+                        onChange={(e) =>
+                          setSessionWindows((prev) => ({
+                            ...prev,
+                            [key]: { ...win, endTime: e.target.value },
+                          }))
+                        }
+                        aria-label={`${label} window end`}
+                        className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Weekday School Hours */}
+          <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              School Hours by Weekday
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Study is never scheduled inside enabled class hours for that day.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {DAY_FULL_LABELS.map((dayName, idx) => {
+                const key = String(idx);
+                const row = weekdaySchoolHours[key] ?? DEFAULT_WEEKDAY_SCHOOL_HOURS[key];
+                return (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/50"
+                  >
+                    <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      <span>{dayName}</span>
+                      <input
+                        type="checkbox"
+                        checked={row.enabled}
+                        onChange={(e) =>
+                          setWeekdaySchoolHours((prev) => ({
+                            ...prev,
+                            [key]: { ...row, enabled: e.target.checked },
+                          }))
+                        }
+                        className="h-4 w-4 rounded border-slate-300 text-[#0F2942]"
+                      />
+                    </label>
+                    {row.enabled ? (
+                      <div className="mt-2 grid grid-cols-2 gap-1.5">
+                        <input
+                          type="time"
+                          value={row.startTime}
+                          onChange={(e) =>
+                            setWeekdaySchoolHours((prev) => ({
+                              ...prev,
+                              [key]: { ...row, startTime: e.target.value },
+                            }))
+                          }
+                          aria-label={`${dayName} school start`}
+                          className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <input
+                          type="time"
+                          value={row.endTime}
+                          onChange={(e) =>
+                            setWeekdaySchoolHours((prev) => ({
+                              ...prev,
+                              [key]: { ...row, endTime: e.target.value },
+                            }))
+                          }
+                          aria-label={`${dayName} school end`}
+                          className="min-h-[34px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-slate-400">No classes scheduled</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Meals */}
+          <div className="border-t border-slate-200 pt-5 dark:border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Meals (protected rest windows)
+            </h3>
+            {meals.length > 0 && (
+              <ul className="mt-3 space-y-2">
+                {meals.map((m) => (
+                  <li
+                    key={m.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950/50"
+                  >
+                    <span className="text-slate-800 dark:text-slate-200">
+                      <span className="font-semibold">{m.label}</span> · {m.startTime}–{m.endTime}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMeals((prev) => prev.filter((x) => x.id !== m.id))}
+                      className="text-rose-600 hover:underline dark:text-rose-400"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="mt-3 grid grid-cols-1 gap-2 rounded-xl border border-dashed border-slate-300 p-3 sm:grid-cols-4 dark:border-slate-700">
+              <input
+                type="text"
+                value={newMealLabel}
+                onChange={(e) => setNewMealLabel(e.target.value)}
+                placeholder="e.g. Lunch"
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <input
+                type="time"
+                value={newMealStart}
+                onChange={(e) => setNewMealStart(e.target.value)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <input
+                type="time"
+                value={newMealEnd}
+                onChange={(e) => setNewMealEnd(e.target.value)}
+                className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={addMeal}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add meal
+              </button>
             </div>
           </div>
 

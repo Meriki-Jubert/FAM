@@ -1275,6 +1275,8 @@ if (!testDatabaseUrl) {
           body: {
             studentId: p2StudentId,
             label: 'Student Blocked',
+            academicYear: '2025/2026',
+            semesterName: 'First Semester',
             startDate: '2026-01-01',
             endDate: '2026-05-01',
           },
@@ -1288,6 +1290,8 @@ if (!testDatabaseUrl) {
           body: {
             studentId: p2StudentId,
             label: 'Parent Blocked',
+            academicYear: '2025/2026',
+            semesterName: 'First Semester',
             startDate: '2026-01-01',
             endDate: '2026-05-01',
           },
@@ -1304,6 +1308,8 @@ if (!testDatabaseUrl) {
         body: {
           studentId: p2StudentId,
           label: 'Phase 9 Test Semester',
+          academicYear: '2025/2026',
+          semesterName: 'First Semester',
           startDate: pastStart,
           endDate: futureEnd,
         },
@@ -1457,6 +1463,178 @@ if (!testDatabaseUrl) {
       assert.equal(parentPlannerAfter.status, 200);
       assert.equal('checkin' in (parentPlannerAfter.json.parentView as Record<string, unknown>), false);
       assert.equal('weakTopics' in (parentPlannerAfter.json.parentView as Record<string, unknown>), false);
+
+      // Part 1 Integrity Cleanup checks:
+      // 1) Student academicGoals is never returned to parents on /api/academics/students/:id/profile
+      const saveGoals = await api(`/api/academics/students/${p2StudentId}/profile`, {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: { academicGoals: 'Private student goal: reach 3.80 GPA' },
+      });
+      assert.equal(saveGoals.status, 200);
+      assert.equal(
+        (saveGoals.json.profile as { academicGoals: string | null }).academicGoals,
+        'Private student goal: reach 3.80 GPA',
+      );
+      const parentProfileView = await api(`/api/academics/students/${p2StudentId}/profile`, {
+        cookie: parentCookie,
+      });
+      assert.equal(parentProfileView.status, 200);
+      assert.equal((parentProfileView.json.profile as { academicGoals: string | null }).academicGoals, null);
+
+      // 2) Manual 'passed' status on resit tracker is rejected
+      const manualPassedRes = await api('/api/gpa/resits/MTH101', {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: { status: 'passed', note: 'Should fail' },
+      });
+      assert.equal(manualPassedRes.status, 400);
+
+      // 3) System reset rejects missing or wrong currentPassword
+      const resetMissingPwd = await api('/api/admin/reset-system', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { confirmPhrase: 'RESET' },
+      });
+      assert.equal(resetMissingPwd.status, 400);
+      const resetWrongPwd = await api('/api/admin/reset-system', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { confirmPhrase: 'RESET', currentPassword: 'WrongPassword!123' },
+      });
+      assert.equal(resetWrongPwd.status, 401);
+
+      // Part 3 checks: View a Past Academic Year, year history backfill & edits, year-scoped GPA, PAST_YEAR_READ_ONLY
+      // Set student current profile to 2025/2026 Level 300 Computer Science
+      assert.equal(
+        (await api(`/api/academics/students/${p2StudentId}/profile`, {
+          method: 'PUT',
+          cookie: studentCookie,
+          body: {
+            academicYear: '2025/2026',
+            semester: 'First Semester',
+            programLevel: 'Level 300',
+            department: 'Computer Science',
+          },
+        })).status,
+        200,
+      );
+
+      // Save customized past-year history for 2023/2024
+      const histPut = await api(`/api/academics/students/${p2StudentId}/year-history/2023-2024`, {
+        method: 'PUT',
+        cookie: studentCookie,
+        body: { programLevel: 'Level 100', department: 'Mathematics' },
+      });
+      assert.equal(histPut.status, 200);
+      assert.equal((histPut.json.record as { programLevel: string }).programLevel, 'Level 100');
+
+      // While viewing CURRENT year, student uploads historical 2023/2024 result + verifies it
+      const histPdfForm = new FormData();
+      histPdfForm.append('institution', 'University of Buea');
+      histPdfForm.append('academicYear', '2023/2024');
+      histPdfForm.append('semester', 'First Semester');
+      histPdfForm.append('pdf', new Blob([makeMinimalValidPdf('Hist2023')], { type: 'application/pdf' }), 'hist2023.pdf');
+      const histRes = await api('/api/results', {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: histPdfForm,
+      });
+      assert.equal(histRes.status, 201);
+      const histResultId = (histRes.json.result as { id: string }).id;
+      assert.equal(
+        (await api(`/api/results/${histResultId}/grades`, {
+          method: 'POST',
+          cookie: studentCookie,
+          body: { courseCode: 'MAT101', courseName: 'Analysis I', creditValue: 4, mark: 16, grade: '16/20' },
+        })).status,
+        201,
+      );
+      assert.equal((await api(`/api/results/${histResultId}/verify`, { method: 'POST', cookie: studentCookie })).status, 200);
+
+      // Also upload a verified 2025/2026 result
+      const curPdfForm = new FormData();
+      curPdfForm.append('institution', 'University of Buea');
+      curPdfForm.append('academicYear', '2025/2026');
+      curPdfForm.append('semester', 'First Semester');
+      curPdfForm.append('pdf', new Blob([makeMinimalValidPdf('Cur2025')], { type: 'application/pdf' }), 'cur2025.pdf');
+      const curRes = await api('/api/results', {
+        method: 'POST',
+        cookie: studentCookie,
+        formData: curPdfForm,
+      });
+      assert.equal(curRes.status, 201);
+      const curResultId = (curRes.json.result as { id: string }).id;
+      assert.equal(
+        (await api(`/api/results/${curResultId}/grades`, {
+          method: 'POST',
+          cookie: studentCookie,
+          body: { courseCode: 'CSC301', courseName: 'Compilers', creditValue: 4, mark: 12, grade: '12/20' },
+        })).status,
+        201,
+      );
+      assert.equal((await api(`/api/results/${curResultId}/verify`, { method: 'POST', cookie: studentCookie })).status, 200);
+
+      // Selectable years include 2015/2016..2025/2026 and mark 2023/2024 with records & customized level
+      const yearsRes = await api(`/api/academics/students/${p2StudentId}/years`, { cookie: studentCookie });
+      assert.equal(yearsRes.status, 200);
+      const yearList = yearsRes.json.years as Array<{
+        academicYear: string;
+        hasRecords: boolean;
+        programLevel: string | null;
+        department: string | null;
+      }>;
+      assert.ok(yearList.some((y) => y.academicYear === '2015/2016'));
+      const y2023 = yearList.find((y) => y.academicYear === '2023/2024');
+      assert.ok(y2023);
+      assert.equal(y2023.hasRecords, true);
+      assert.equal(y2023.programLevel, 'Level 100');
+      assert.equal(y2023.department, 'Mathematics');
+
+      // GPA scoped to 2023/2024 excludes 2025/2026 result
+      const gpaCurrent = await api('/api/gpa', { cookie: studentCookie });
+      const gpaPast = await api('/api/gpa?viewYear=2023%2F2024', { cookie: studentCookie });
+      assert.equal(gpaCurrent.status, 200);
+      assert.equal(gpaPast.status, 200);
+      const currentReports = (gpaCurrent.json.report as { reports: Array<{ semesters: unknown[] }> }).reports;
+      const pastReports = (gpaPast.json.report as { reports: Array<{ semesters: Array<{ academicYear: string }> }> }).reports;
+      assert.ok(currentReports[0].semesters.length >= 2);
+      assert.equal(pastReports[0].semesters.length, 1);
+      assert.equal(pastReports[0].semesters[0].academicYear, '2023/2024');
+
+      // Past year view blocks mutations across routes with 403 PAST_YEAR_READ_ONLY
+      const pastHeaderRes = await fetch(`${baseUrl}/api/academics/students/${p2StudentId}/courses`, {
+        method: 'POST',
+        headers: {
+          cookie: studentCookie,
+          'content-type': 'application/json',
+          'x-fams-view-year': '2023/2024',
+        },
+        body: JSON.stringify({
+          academicYear: '2023/2024',
+          semester: 'First Semester',
+          courseCode: 'CSC102',
+          courseName: 'Blocked Past Edit',
+          creditValue: 3,
+        }),
+      });
+      assert.equal(pastHeaderRes.status, 403);
+      const pastHeaderJson = (await pastHeaderRes.json()) as { code?: string };
+      assert.equal(pastHeaderJson.code, 'PAST_YEAR_READ_ONLY');
+
+      // Tools launch remains allowed in past-year view with canPersist: false
+      const pastToolLaunch = await fetch(`${baseUrl}/api/tools/${toolId}/launch`, {
+        method: 'POST',
+        headers: {
+          cookie: studentCookie,
+          'content-type': 'application/json',
+          'x-fams-view-year': '2023/2024',
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(pastToolLaunch.status, 200);
+      const pastToolLaunchJson = (await pastToolLaunch.json()) as { canPersist: boolean };
+      assert.equal(pastToolLaunchJson.canPersist, false);
     });
 
     it('rate limits repeated failed login attempts', async () => {

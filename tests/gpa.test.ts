@@ -477,4 +477,114 @@ describe('Phase 3 GPA engine maths and rules', () => {
     assert.equal(secured.alreadyAchieved, true);
     assert.equal(secured.neededGpa, 0);
   });
+
+  it('ignores unsupported manual passed status and tracks resit/carry-over attempts and GPA change', () => {
+    const sem1 = makeSemester({
+      resultId: 'sem-1',
+      academicYear: '2024/2025',
+      semester: 'First Semester',
+      grades: [
+        {
+          resultId: 'sem-1',
+          institution: 'UB',
+          academicYear: '2024/2025',
+          semester: 'First Semester',
+          verifiedAt: '2025-02-01T10:00:00.000Z',
+          createdAt: '2025-02-01T09:00:00.000Z',
+          courseCode: 'CSC205',
+          courseName: 'Operating Systems',
+          creditValue: 4,
+          caMark: 10,
+          examMark: 14,
+          mark: 24,
+          grade: 'F',
+        },
+        {
+          resultId: 'sem-1',
+          institution: 'UB',
+          academicYear: '2024/2025',
+          semester: 'First Semester',
+          verifiedAt: '2025-02-01T10:00:00.000Z',
+          createdAt: '2025-02-01T09:05:00.000Z',
+          courseCode: 'ENG101',
+          courseName: 'English',
+          creditValue: 4,
+          caMark: 24,
+          examMark: 52,
+          mark: 76,
+          grade: 'B',
+        },
+      ],
+    });
+
+    // Legacy stale manual 'passed' without verified passing retake must stay 'pending'
+    const unresolved = buildScaleGpaReport({
+      scale: UB_SCALE,
+      semesters: [sem1],
+      retakePolicy: 'all_attempts',
+      weakCourseThreshold: 50,
+      savedResitStatuses: {
+        CSC205: { status: 'passed' as unknown as 'pending', kind: 'carry_over', note: 'Legacy claim', updatedAt: null },
+      },
+    });
+    assert.equal(unresolved.resits[0].autoPassed, false);
+    assert.equal(unresolved.resits[0].effectiveStatus, 'pending');
+    assert.equal(unresolved.resits[0].savedStatus, null);
+    assert.equal(unresolved.resits[0].kind, 'carry_over');
+    assert.equal(unresolved.resits[0].attempts.length, 1);
+
+    // After verified passing retake in Second Semester, GPA delta & attempts populate cleanly
+    const sem2 = makeSemester({
+      resultId: 'sem-2',
+      academicYear: '2024/2025',
+      semester: 'Second Semester',
+      grades: [
+        {
+          resultId: 'sem-2',
+          institution: 'UB',
+          academicYear: '2024/2025',
+          semester: 'Second Semester',
+          verifiedAt: '2025-07-01T10:00:00.000Z',
+          createdAt: '2025-07-01T09:00:00.000Z',
+          courseCode: 'CSC205',
+          courseName: 'Operating Systems',
+          creditValue: 4,
+          caMark: 24,
+          examMark: 54,
+          mark: 78,
+          grade: 'A',
+        },
+      ],
+    });
+
+    const resolvedAll = buildScaleGpaReport({
+      scale: UB_SCALE,
+      semesters: [sem1, sem2],
+      retakePolicy: 'all_attempts',
+      weakCourseThreshold: 50,
+      savedResitStatuses: {
+        CSC205: { status: 'registered', kind: 'carry_over', note: 'Carry-over sem 2', updatedAt: null },
+      },
+    });
+    const itemAll = resolvedAll.resits[0];
+    assert.equal(itemAll.autoPassed, true);
+    assert.equal(itemAll.effectiveStatus, 'passed');
+    assert.equal(itemAll.attempts.length, 2);
+    // Sem1 cumulative GPA: (0 + 12) / 8 = 1.50; Sem2 cumulative GPA all_attempts: (0 + 12 + 16) / 12 = 2.33
+    assert.equal(itemAll.cumulativeGpaBeforePass, 1.5);
+    assert.equal(itemAll.cumulativeGpaAfterLatest, 2.33);
+    assert.equal(itemAll.gpaDelta, 0.83);
+
+    const resolvedLatest = buildScaleGpaReport({
+      scale: UB_SCALE,
+      semesters: [sem1, sem2],
+      retakePolicy: 'latest_attempt',
+      weakCourseThreshold: 50,
+    });
+    const itemLatest = resolvedLatest.resits[0];
+    // Sem1 cumulative GPA before pass: 1.50; Sem2 latest_attempt drops old F: (12 + 16) / 8 = 3.50 (+2.00)
+    assert.equal(itemLatest.cumulativeGpaBeforePass, 1.5);
+    assert.equal(itemLatest.cumulativeGpaAfterLatest, 3.5);
+    assert.equal(itemLatest.gpaDelta, 2);
+  });
 });

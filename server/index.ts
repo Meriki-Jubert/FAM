@@ -9,6 +9,7 @@ import { reconcileRunningSessions } from './modules/focus/focus.service.js';
 import { finalizePastWeeklyChampions } from './modules/league/league.service.js';
 import { sweepCompletedWeeklyTargetNotifications } from './modules/notifications/notifications.service.js';
 import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
+import { syncAllP12RecordsOnce } from './modules/results/results.service.js';
 import { loadTlsCredentials } from './tls.js';
 
 async function main(): Promise<void> {
@@ -33,6 +34,10 @@ async function main(): Promise<void> {
   if (seedResult.created) {
     console.log(`Created initial administrator account: ${seedResult.username}`);
   }
+
+  await syncAllP12RecordsOnce(pool).catch((err) => {
+    console.error('One-time P12 backfill error:', err instanceof Error ? err.message : String(err));
+  });
 
   await purgeExpiredSessions(pool);
   const cleanupTimer = setInterval(() => {

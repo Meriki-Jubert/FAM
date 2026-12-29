@@ -59,12 +59,14 @@ import {
   listStudentScaleAssignments,
   updateGradingScale,
 } from '../modules/results/gradingScales.service.js';
+import { verifyPassword } from '../modules/auth/password.js';
 import { getAppSettings, updateAppSettings } from '../modules/settings/settings.service.js';
 import {
   createParentStudentLink,
   createUser,
   deleteParentStudentLink,
   getUserById,
+  getUserPasswordHash,
   listParentStudentLinks,
   listUsers,
   resetUserPassword,
@@ -155,7 +157,7 @@ const resetSystemSchema = z.object({
   confirmText: z.literal('RESET', {
     message: 'Type RESET in capital letters to confirm.',
   }),
-  createSafetyBackup: z.boolean().optional().default(true),
+  currentPassword: z.string().min(1, 'Your current administrator password is required to reset the system.'),
   keepAiProviders: z.boolean().optional().default(true),
   keepGradingScales: z.boolean().optional().default(true),
 });
@@ -516,8 +518,26 @@ export function createAdminRouter(
     const parsed = resetSystemSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: parsed.error.issues[0]?.message ?? 'Type RESET in capital letters to confirm.',
+        error: parsed.error.issues[0]?.message ?? 'Type RESET in capital letters and enter your password to confirm.',
         code: 'CONFIRMATION_REQUIRED',
+      });
+      return;
+    }
+
+    const passwordHash = await getUserPasswordHash(pool, req.auth!.user.id);
+    const passwordOk = passwordHash ? await verifyPassword(parsed.data.currentPassword, passwordHash) : false;
+    if (!passwordOk) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        action: 'admin.system_reset_denied',
+        outcome: 'denied',
+        details: { reason: 'invalid_current_password' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+      res.status(401).json({
+        error: 'Current administrator password is incorrect.',
+        code: 'INVALID_PASSWORD',
       });
       return;
     }
@@ -529,7 +549,6 @@ export function createAdminRouter(
         backupDir,
         currentAdminUserId: req.auth!.user.id,
         currentSessionId: req.auth!.session.id,
-        createSafetyBackup: parsed.data.createSafetyBackup,
         keepAiProviders: parsed.data.keepAiProviders,
         keepGradingScales: parsed.data.keepGradingScales,
       });

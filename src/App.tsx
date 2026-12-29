@@ -2,6 +2,7 @@ import {
   BookOpenCheck,
   CalendarClock,
   DatabaseBackup,
+  Eye,
   FileText,
   GraduationCap,
   HelpCircle,
@@ -9,6 +10,7 @@ import {
   Home,
   Link2,
   LogOut,
+  RotateCcw,
   Scale,
   ScrollText,
   Sparkles,
@@ -19,7 +21,7 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
 import { AcademicsPanel } from './components/academics/AcademicsPanel';
 import { AiProvidersPanel } from './components/admin/AiProvidersPanel';
@@ -49,7 +51,8 @@ import { WrappedPanel } from './components/wrapped/WrappedPanel';
 import { useTheme } from './hooks/useTheme';
 import { ApiError, apiRequest } from './lib/api';
 import { formatRoleLabel } from './lib/format';
-import type { DashboardData, User } from './types';
+import { setActiveViewYear } from './lib/yearContext';
+import type { DashboardData, SelectableAcademicYearDTO, StudentSummary, User } from './types';
 
 type AppTab =
   | 'home'
@@ -79,6 +82,34 @@ interface NavItem {
   activeGroup?: AppTab[];
 }
 
+const LIVE_TABS_HIDDEN_IN_PAST_YEAR = new Set<AppTab>(['planner', 'quiz', 'ai', 'focus']);
+
+function fallbackAcademicYear(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth() + 1;
+  const start = m >= 9 ? y : y - 1;
+  return `${start}/${start + 1}`;
+}
+
+function buildFallbackSelectableYears(currentYr: string): SelectableAcademicYearDTO[] {
+  const m = /^(\d{4})/.exec(currentYr);
+  const currentStart = m ? Number.parseInt(m[1], 10) : new Date().getUTCFullYear();
+  const out: SelectableAcademicYearDTO[] = [];
+  for (let yr = currentStart; yr >= 2015; yr -= 1) {
+    out.push({
+      academicYear: `${yr}/${yr + 1}`,
+      startYear: yr,
+      hasRecords: yr === currentStart,
+      isCurrent: yr === currentStart,
+      programLevel: null,
+      department: null,
+      source: yr === currentStart ? 'current' : 'none',
+    });
+  }
+  return out;
+}
+
 export default function App() {
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
   const [user, setUser] = useState<User | null>(null);
@@ -91,6 +122,16 @@ export default function App() {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
 
+  const [currentAcademicYear, setCurrentAcademicYear] = useState<string>(fallbackAcademicYear);
+  const [selectableYears, setSelectableYears] = useState<SelectableAcademicYearDTO[]>(() =>
+    buildFallbackSelectableYears(fallbackAcademicYear()),
+  );
+  const [selectedViewYear, setSelectedViewYear] = useState<string>('');
+
+  const isPastYearView = Boolean(
+    selectedViewYear && currentAcademicYear && selectedViewYear !== currentAcademicYear,
+  );
+
   const hydrateSession = useCallback(async () => {
     setAuthLoading(true);
     try {
@@ -100,6 +141,7 @@ export default function App() {
       setBackendNotice(null);
     } catch (err) {
       setUser(null);
+      setActiveViewYear(null);
       if (err instanceof ApiError && err.status === 0) {
         setBackendUnavailable(true);
         setBackendNotice(err.message);
@@ -133,6 +175,42 @@ export default function App() {
     }
   }, []);
 
+  const loadSelectableYears = useCallback(async () => {
+    if (!user || user.mustChangePassword) return;
+    try {
+      let targetStudentId = user.role === 'student' ? user.id : '';
+      if (!targetStudentId) {
+        const listRes = await apiRequest<{ students: StudentSummary[] }>('/api/academics/students');
+        targetStudentId = listRes.students[0]?.id ?? '';
+      }
+      if (!targetStudentId) {
+        const fallbackYr = fallbackAcademicYear();
+        setCurrentAcademicYear(fallbackYr);
+        setSelectableYears(buildFallbackSelectableYears(fallbackYr));
+        setSelectedViewYear((prev) => prev || fallbackYr);
+        return;
+      }
+      const yearsRes = await apiRequest<{
+        currentAcademicYear: string;
+        years: SelectableAcademicYearDTO[];
+      }>(`/api/academics/students/${targetStudentId}/years`);
+      setCurrentAcademicYear(yearsRes.currentAcademicYear);
+      setSelectableYears(
+        yearsRes.years.length > 0
+          ? yearsRes.years
+          : buildFallbackSelectableYears(yearsRes.currentAcademicYear),
+      );
+      setSelectedViewYear((prev) => {
+        if (prev && yearsRes.years.some((y) => y.academicYear === prev)) {
+          return prev;
+        }
+        return yearsRes.currentAcademicYear;
+      });
+    } catch {
+      // Keep fallback year list if academics year endpoint is temporarily unavailable
+    }
+  }, [user]);
+
   useEffect(() => {
     void hydrateSession();
   }, [hydrateSession]);
@@ -140,18 +218,43 @@ export default function App() {
   useEffect(() => {
     if (user && !user.mustChangePassword) {
       void loadDashboard();
+      void loadSelectableYears();
     } else {
       setDashboardData(null);
+      setActiveViewYear(null);
+      setSelectedViewYear('');
     }
-  }, [user, loadDashboard]);
+  }, [user, loadDashboard, loadSelectableYears]);
+
+  useEffect(() => {
+    setActiveViewYear(isPastYearView ? selectedViewYear : null);
+  }, [isPastYearView, selectedViewYear]);
+
+  useEffect(() => {
+    if (isPastYearView && LIVE_TABS_HIDDEN_IN_PAST_YEAR.has(activeTab)) {
+      setActiveTab('home');
+    }
+  }, [isPastYearView, activeTab]);
+
+  const handleSelectViewYear = (nextYear: string) => {
+    const isPast = Boolean(nextYear && currentAcademicYear && nextYear !== currentAcademicYear);
+    setActiveViewYear(isPast ? nextYear : null);
+    setSelectedViewYear(nextYear);
+    if (isPast && LIVE_TABS_HIDDEN_IN_PAST_YEAR.has(activeTab)) {
+      setActiveTab('home');
+    }
+    void loadDashboard();
+  };
 
   const handleLogin = async (username: string, password: string) => {
+    setActiveViewYear(null);
     const res = await apiRequest<{ user: User }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
     setBackendUnavailable(false);
     setBackendNotice(null);
+    setSelectedViewYear('');
     setActiveTab('home');
     setUser(res.user);
   };
@@ -162,6 +265,8 @@ export default function App() {
     } catch {
       // Clear local auth state even if session already expired
     }
+    setActiveViewYear(null);
+    setSelectedViewYear('');
     setUser(null);
     setDashboardData(null);
     setActiveTab('home');
@@ -212,7 +317,7 @@ export default function App() {
     );
   }
 
-  const desktopNavItems: NavItem[] =
+  const rawDesktopNavItems: NavItem[] =
     user.role === 'admin'
       ? [
           { id: 'home', label: 'Overview', Icon: Home },
@@ -261,6 +366,10 @@ export default function App() {
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
+  const desktopNavItems: NavItem[] = isPastYearView
+    ? rawDesktopNavItems.filter((item) => !LIVE_TABS_HIDDEN_IN_PAST_YEAR.has(item.id))
+    : rawDesktopNavItems;
+
   const mobileNavItems: NavItem[] =
     user.role === 'admin'
       ? [
@@ -269,7 +378,9 @@ export default function App() {
             id: 'results',
             label: 'Study',
             Icon: FileText,
-            activeGroup: ['academics', 'results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
+            activeGroup: isPastYearView
+              ? ['academics', 'results', 'gpa', 'league', 'wrapped', 'tools', 'scales', 'ai-providers']
+              : ['academics', 'results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
           { id: 'audit', label: 'Audit', Icon: ScrollText, activeGroup: ['audit', 'backups'] },
@@ -279,7 +390,14 @@ export default function App() {
         ? [
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['academics', 'results', 'gpa'] },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'wrapped', 'tools'] },
+            {
+              id: isPastYearView ? 'league' : 'focus',
+              label: isPastYearView ? 'Archive' : 'Study',
+              Icon: isPastYearView ? Trophy : Timer,
+              activeGroup: isPastYearView
+                ? ['league', 'wrapped', 'tools']
+                : ['focus', 'league', 'planner', 'wrapped', 'tools'],
+            },
             { id: 'history', label: 'History', Icon: History },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ]
@@ -287,7 +405,14 @@ export default function App() {
             { id: 'home', label: 'Overview', Icon: Home },
             { id: 'results', label: 'Results', Icon: FileText, activeGroup: ['academics', 'results'] },
             { id: 'gpa', label: 'GPA', Icon: TrendingUp },
-            { id: 'focus', label: 'Study', Icon: Timer, activeGroup: ['focus', 'league', 'planner', 'quiz', 'wrapped', 'tools', 'ai'] },
+            {
+              id: isPastYearView ? 'league' : 'focus',
+              label: isPastYearView ? 'Archive' : 'Study',
+              Icon: isPastYearView ? Trophy : Timer,
+              activeGroup: isPastYearView
+                ? ['league', 'wrapped', 'tools']
+                : ['focus', 'league', 'planner', 'quiz', 'wrapped', 'tools', 'ai'],
+            },
             { id: 'account', label: 'Account', Icon: UserIcon },
           ];
 
@@ -297,6 +422,8 @@ export default function App() {
       : mobileNavItems.length === 4
         ? 'grid-cols-4'
         : 'grid-cols-3';
+
+  const effectiveViewYear = selectedViewYear || currentAcademicYear;
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 dark:bg-[#0B1220] dark:text-slate-100">
@@ -363,11 +490,55 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <label htmlFor="global-academic-year-select" className="sr-only">
+                Academic year view
+              </label>
+              <select
+                id="global-academic-year-select"
+                aria-label="Academic year view"
+                value={effectiveViewYear}
+                onChange={(e) => handleSelectViewYear(e.target.value)}
+                className="min-h-[36px] max-w-[165px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-medium text-slate-800 tabular-nums dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {selectableYears.map((yr) => (
+                  <option key={yr.academicYear} value={yr.academicYear}>
+                    {yr.academicYear}
+                    {yr.isCurrent ? ' (Current)' : yr.hasRecords ? ' · Data' : ''}
+                  </option>
+                ))}
+              </select>
               <NotificationsMenu onNavigate={(tab) => setActiveTab(tab)} />
               <PWAInstallButton variant="header" />
               <ThemeToggle mode={themeMode} onChange={setThemeMode} compact />
             </div>
           </header>
+
+          {isPastYearView && (
+            <div
+              role="status"
+              className="border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-amber-950 sm:px-6 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-100"
+            >
+              <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs sm:text-sm">
+                  <Eye className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+                  <span className="font-semibold font-mono tabular-nums">
+                    Viewing {selectedViewYear} — read only
+                  </span>
+                  <span className="hidden text-xs text-amber-800 sm:inline dark:text-amber-200/80">
+                    Showing archived academics, grades, GPA, League, and Wrapped up to this academic year.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectViewYear(currentAcademicYear)}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-100 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Back to current year
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Main Workspace */}
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-24 pt-6 sm:px-6 lg:pb-10 lg:pt-8">
@@ -383,7 +554,9 @@ export default function App() {
                 activeTab === 'scales' ||
                 activeTab === 'ai-providers') && (
                 <div
-                  className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 sm:grid-cols-9 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                  className={`mb-5 grid gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900 ${
+                    isPastYearView ? 'grid-cols-3 sm:grid-cols-7' : 'grid-cols-3 sm:grid-cols-9'
+                  }`}
                   role="tablist"
                   aria-label="Study and results sections"
                 >
@@ -413,19 +586,21 @@ export default function App() {
                   >
                     GPA
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'focus'}
-                    onClick={() => setActiveTab('focus')}
-                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
-                      activeTab === 'focus'
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Focus
-                  </button>
+                  {!isPastYearView && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'focus'}
+                      onClick={() => setActiveTab('focus')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
+                        activeTab === 'focus'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Focus
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="tab"
@@ -439,19 +614,21 @@ export default function App() {
                   >
                     League
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'planner'}
-                    onClick={() => setActiveTab('planner')}
-                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
-                      activeTab === 'planner'
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Planner
-                  </button>
+                  {!isPastYearView && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'planner'}
+                      onClick={() => setActiveTab('planner')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors ${
+                        activeTab === 'planner'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Planner
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="tab"
@@ -517,24 +694,30 @@ export default function App() {
                 (user.role === 'student' && activeTab === 'ai')) && (
                 <div
                   className={`mb-5 grid gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900 ${
-                    user.role === 'student' ? 'grid-cols-4 sm:grid-cols-7' : 'grid-cols-5'
+                    isPastYearView
+                      ? 'grid-cols-3'
+                      : user.role === 'student'
+                        ? 'grid-cols-4 sm:grid-cols-7'
+                        : 'grid-cols-5'
                   }`}
                   role="tablist"
                   aria-label="Study sections"
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'focus'}
-                    onClick={() => setActiveTab('focus')}
-                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
-                      activeTab === 'focus'
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Focus
-                  </button>
+                  {!isPastYearView && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'focus'}
+                      onClick={() => setActiveTab('focus')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
+                        activeTab === 'focus'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Focus
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="tab"
@@ -548,20 +731,22 @@ export default function App() {
                   >
                     League
                   </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'planner'}
-                    onClick={() => setActiveTab('planner')}
-                    className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
-                      activeTab === 'planner'
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    Planner
-                  </button>
-                  {user.role === 'student' && (
+                  {!isPastYearView && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'planner'}
+                      onClick={() => setActiveTab('planner')}
+                      className={`min-h-[40px] rounded-lg text-[11px] font-medium transition-colors sm:text-sm ${
+                        activeTab === 'planner'
+                          ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Planner
+                    </button>
+                  )}
+                  {!isPastYearView && user.role === 'student' && (
                     <button
                       type="button"
                       role="tab"
@@ -602,7 +787,7 @@ export default function App() {
                   >
                     Tools
                   </button>
-                  {user.role === 'student' && (
+                  {!isPastYearView && user.role === 'student' && (
                     <button
                       type="button"
                       role="tab"
@@ -727,9 +912,12 @@ export default function App() {
 
             {activeTab === 'home' && (
               <RoleDashboard
+                key={`home-${effectiveViewYear || 'current'}`}
                 data={dashboardData}
                 loading={dashboardLoading}
                 error={dashboardError}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
                 onRetry={() => void loadDashboard()}
                 onNavigate={(tab) => setActiveTab(tab)}
               />
@@ -737,21 +925,48 @@ export default function App() {
 
             {activeTab === 'academics' && (
               <AcademicsPanel
+                key={`academics-${effectiveViewYear || 'current'}`}
                 currentUser={user}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
+                onYearsUpdated={() => void loadSelectableYears()}
                 onOpenPlanner={() => setActiveTab('planner')}
                 onOpenAiTutor={() => setActiveTab('ai')}
               />
             )}
 
-            {activeTab === 'results' && <ResultsPanel currentUser={user} />}
+            {activeTab === 'results' && (
+              <ResultsPanel
+                key={`results-${effectiveViewYear || 'current'}`}
+                currentUser={user}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
+                onYearsUpdated={() => void loadSelectableYears()}
+              />
+            )}
 
-            {activeTab === 'gpa' && <GpaPanel currentUser={user} />}
+            {activeTab === 'gpa' && (
+              <GpaPanel
+                key={`gpa-${effectiveViewYear || 'current'}`}
+                currentUser={user}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
+                onYearsUpdated={() => void loadSelectableYears()}
+              />
+            )}
 
-            {activeTab === 'focus' && <FocusPanel currentUser={user} />}
+            {activeTab === 'focus' && !isPastYearView && <FocusPanel currentUser={user} />}
 
-            {activeTab === 'league' && <LeaguePanel currentUser={user} />}
+            {activeTab === 'league' && (
+              <LeaguePanel
+                key={`league-${effectiveViewYear || 'current'}`}
+                currentUser={user}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
+              />
+            )}
 
-            {activeTab === 'planner' && (
+            {activeTab === 'planner' && !isPastYearView && (
               <PlannerPanel
                 currentUser={user}
                 onOpenFocus={() => setActiveTab('focus')}
@@ -759,7 +974,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'quiz' && user.role === 'student' && (
+            {activeTab === 'quiz' && !isPastYearView && user.role === 'student' && (
               <QuizRoomPanel
                 onOpenPlanner={() => setActiveTab('planner')}
                 onOpenTutor={() => setActiveTab('ai')}
@@ -768,14 +983,23 @@ export default function App() {
 
             {activeTab === 'wrapped' && (
               <WrappedPanel
+                key={`wrapped-${effectiveViewYear || 'current'}`}
                 currentUser={user}
+                isPastYearView={isPastYearView}
+                viewYear={effectiveViewYear}
                 onOpenAcademics={() => setActiveTab('academics')}
               />
             )}
 
-            {activeTab === 'tools' && <ToolsPanel currentUser={user} />}
+            {activeTab === 'tools' && (
+              <ToolsPanel
+                key={`tools-${effectiveViewYear || 'current'}`}
+                currentUser={user}
+                isPastYearView={isPastYearView}
+              />
+            )}
 
-            {activeTab === 'ai' && user.role === 'student' && (
+            {activeTab === 'ai' && !isPastYearView && user.role === 'student' && (
               <AiCompanionPanel currentUser={user} />
             )}
 
@@ -841,7 +1065,7 @@ export default function App() {
         </div>
       </nav>
       {/* Floating Parent AI Helper Bubble — mounted outside tabs so chat stays open with history */}
-      {user.role === 'parent' && <ParentAiBubble currentUser={user} />}
+      {user.role === 'parent' && !isPastYearView && <ParentAiBubble currentUser={user} />}
     </div>
   );
 }

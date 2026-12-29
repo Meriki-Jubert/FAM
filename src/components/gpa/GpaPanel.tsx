@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  FilePlus2,
   RefreshCw,
   RotateCcw,
   Save,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -26,7 +28,6 @@ import {
 import { ApiError, apiRequest } from '../../lib/api';
 import type {
   ResitItem,
-  ResitStatus,
   ScaleGpaReport,
   StudentGpaReport,
   StudentSummary,
@@ -36,6 +37,9 @@ import type {
 
 interface GpaPanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
+  viewYear?: string;
+  onYearsUpdated?: () => void;
 }
 
 function useIsDarkMode(): boolean {
@@ -79,9 +83,15 @@ function shortenSemesterLabel(label: string): string {
   return `${year} ${sem}`;
 }
 
-export function GpaPanel({ currentUser }: GpaPanelProps) {
+export function GpaPanel({
+  currentUser,
+  isPastYearView = false,
+  viewYear,
+  onYearsUpdated,
+}: GpaPanelProps) {
   const isDark = useIsDarkMode();
   const isStudent = currentUser.role === 'student';
+  const canEditResits = isStudent && !isPastYearView;
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
@@ -103,9 +113,28 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
   // Resit editing state (student only)
   const [savingCourse, setSavingCourse] = useState<string | null>(null);
   const [resitDrafts, setResitDrafts] = useState<
-    Record<string, { status: ResitStatus; note: string }>
+    Record<string, { status: 'pending' | 'registered'; note: string }>
   >({});
   const [resitFeedback, setResitFeedback] = useState<string | null>(null);
+
+  // Record resit / carry-over result modal state (student only)
+  const [showRecordModal, setShowRecordModal] = useState(false);
+  const [recordLockedCourse, setRecordLockedCourse] = useState(false);
+  const [recordCourseCode, setRecordCourseCode] = useState('');
+  const [recordCourseName, setRecordCourseName] = useState('');
+  const [recordCreditValue, setRecordCreditValue] = useState('3');
+  const [recordAttemptType, setRecordAttemptType] = useState<'resit' | 'carry_over'>('resit');
+  const [recordAcademicYear, setRecordAcademicYear] = useState('');
+  const [recordSemester, setRecordSemester] = useState<'First Semester' | 'Second Semester'>('Second Semester');
+  const [recordCaMark, setRecordCaMark] = useState('');
+  const [recordExamMark, setRecordExamMark] = useState('');
+  const [recordFinalMark, setRecordFinalMark] = useState('');
+  const [recordGrade, setRecordGrade] = useState('');
+  const [recordNote, setRecordNote] = useState('');
+  const [recordPdfFile, setRecordPdfFile] = useState<File | null>(null);
+  const [recordVerifyNow, setRecordVerifyNow] = useState(true);
+  const [recordSubmitting, setRecordSubmitting] = useState(false);
+  const [recordError, setRecordError] = useState<string | null>(null);
 
   const loadGpa = useCallback(
     async (studentIdOverride?: string, thresholdOverride?: number | null) => {
@@ -160,10 +189,10 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
       setResitDrafts({});
       return;
     }
-    const next: Record<string, { status: ResitStatus; note: string }> = {};
+    const next: Record<string, { status: 'pending' | 'registered'; note: string }> = {};
     for (const r of activeScale.resits) {
       next[r.courseCode] = {
-        status: r.savedStatus ?? r.effectiveStatus,
+        status: r.savedStatus === 'registered' ? 'registered' : 'pending',
         note: r.note ?? '',
       };
     }
@@ -237,7 +266,7 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
   };
 
   const handleSaveResit = async (item: ResitItem) => {
-    if (!isStudent || item.autoPassed) return;
+    if (!canEditResits || item.autoPassed) return;
     const draft = resitDrafts[item.courseCode];
     if (!draft) return;
     setSavingCourse(item.courseCode);
@@ -257,6 +286,109 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
       setError(err instanceof ApiError ? err.message : 'Could not update resit status.');
     } finally {
       setSavingCourse(null);
+    }
+  };
+
+  const openRecordModal = (item?: ResitItem) => {
+    const latestYear =
+      activeScale?.semesters[activeScale.semesters.length - 1]?.academicYear ||
+      `${new Date().getUTCFullYear() - 1}/${new Date().getUTCFullYear()}`;
+    const defaultGrade =
+      activeScale?.scale.scaleType === 'letter' && activeScale.scale.letterGrades.length > 0
+        ? activeScale.scale.letterGrades[0]
+        : '';
+
+    setRecordError(null);
+    setRecordLockedCourse(Boolean(item));
+    setRecordCourseCode(item?.courseCode ?? '');
+    setRecordCourseName(item?.courseName ?? '');
+    setRecordCreditValue(item ? String(item.creditValue) : '3');
+    setRecordAttemptType(item?.kind ?? 'resit');
+    setRecordAcademicYear(latestYear);
+    setRecordSemester(
+      item?.lastSemesterLabel?.includes('First Semester') ? 'Second Semester' : 'First Semester',
+    );
+    setRecordCaMark('');
+    setRecordExamMark('');
+    setRecordFinalMark('');
+    setRecordGrade(defaultGrade);
+    setRecordNote(item?.note ?? '');
+    setRecordPdfFile(null);
+    setRecordVerifyNow(true);
+    setShowRecordModal(true);
+  };
+
+  const handleRecordResitSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canEditResits) return;
+    setRecordError(null);
+    const code = recordCourseCode.trim().toUpperCase();
+    if (!code || !/^[A-Z0-9 ._-]+$/.test(code)) {
+      setRecordError('Enter a valid course code (letters, numbers, spaces, dots, hyphens).');
+      return;
+    }
+    if (!recordAcademicYear.trim()) {
+      setRecordError('Enter the academic year for this attempt (e.g. 2025/2026).');
+      return;
+    }
+    if (!recordGrade.trim()) {
+      setRecordError('Enter the grade for this attempt.');
+      return;
+    }
+    if (recordPdfFile && recordPdfFile.size > 10 * 1024 * 1024) {
+      setRecordError('PDF exceeds the maximum allowed size of 10 MB.');
+      return;
+    }
+
+    setRecordSubmitting(true);
+    try {
+      const formData = new FormData();
+      formData.append('attemptType', recordAttemptType);
+      formData.append('academicYear', recordAcademicYear.trim());
+      formData.append('semester', recordSemester);
+      if (recordCourseName.trim()) formData.append('courseName', recordCourseName.trim());
+      if (recordCreditValue.trim()) formData.append('creditValue', recordCreditValue.trim());
+      if (recordCaMark.trim()) formData.append('caMark', recordCaMark.trim());
+      if (recordExamMark.trim()) formData.append('examMark', recordExamMark.trim());
+      if (recordFinalMark.trim()) formData.append('mark', recordFinalMark.trim());
+      formData.append('grade', recordGrade.trim().toUpperCase());
+      if (recordNote.trim()) formData.append('note', recordNote.trim());
+      formData.append('verifyNow', recordVerifyNow ? 'true' : 'false');
+      if (recordPdfFile) {
+        formData.append('pdf', recordPdfFile);
+      }
+
+      const res = await apiRequest<{
+        resultId: string;
+        courseCode: string;
+        academicYear: string;
+        semester: string;
+        attemptType: 'resit' | 'carry_over';
+        verified: boolean;
+        gpaBefore: number | null;
+        gpaAfter: number | null;
+        report: StudentGpaReport | null;
+      }>(`/api/gpa/resits/${encodeURIComponent(code)}/record`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      setShowRecordModal(false);
+      if (res.report) {
+        setReport(res.report);
+      } else {
+        await loadGpa(selectedStudentId || undefined, appliedThreshold);
+      }
+      onYearsUpdated?.();
+      setResitFeedback(
+        res.verified
+          ? `Recorded ${res.attemptType === 'carry_over' ? 'carry-over' : 'resit'} result for ${res.courseCode} (${res.academicYear} · ${res.semester}). Cumulative GPA: ${formatGpa(res.gpaBefore)} → ${formatGpa(res.gpaAfter)}.`
+          : `Saved unverified ${res.attemptType === 'carry_over' ? 'carry-over' : 'resit'} result for ${res.courseCode} (${res.academicYear} · ${res.semester}). Verify in Results to update GPA.`,
+      );
+    } catch (err) {
+      setRecordError(err instanceof ApiError ? err.message : 'Could not record resit result.');
+    } finally {
+      setRecordSubmitting(false);
     }
   };
 
@@ -327,8 +459,8 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
             GPA &amp; Academic Analytics
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Calculated from verified results only, grouped separately per grading scale.
-            {!isStudent ? ' Read-only view.' : ''}
+            Calculated from verified results{isPastYearView && viewYear ? ` up to ${viewYear}` : ' only'}, grouped separately per grading scale.
+            {!isStudent || isPastYearView ? ' Read-only view.' : ''}
           </p>
         </div>
 
@@ -394,7 +526,7 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
             ? ' Ask the administrator to link a student account to your profile.'
             : ' Create a student account under Users first.'}
         </div>
-      ) : !report || report.reports.length === 0 ? (
+      ) : !report || report.reports.length === 0 || (isPastYearView && activeScale?.semesters.length === 0) ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -402,12 +534,18 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                No verified results yet
+                {isPastYearView ? 'No records for this year' : 'No verified results yet'}
               </h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                GPA, charts, weak courses, target calculator, and the resit tracker only include{' '}
-                <strong className="font-medium text-slate-900 dark:text-slate-100">verified</strong>{' '}
-                semester results.
+                {isPastYearView
+                  ? `No verified semester results exist up to ${viewYear ?? 'this academic year'}.`
+                  : (
+                    <>
+                      GPA, charts, weak courses, target calculator, and the resit tracker only include{' '}
+                      <strong className="font-medium text-slate-900 dark:text-slate-100">verified</strong>{' '}
+                      semester results.
+                    </>
+                  )}
               </p>
               {report && report.unverifiedResultCount > 0 && (
                 <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">
@@ -1050,22 +1188,40 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                 <RotateCcw className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Resit Tracker ({activeScale.resits.length})
+                    Resit & Carry-over Tracker ({activeScale.resits.length})
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Courses without earned credit. Retake policy:{' '}
+                    Passing requires a verified later attempt that earns credit. Retake policy:{' '}
                     {activeScale.retakePolicy === 'latest_attempt'
                       ? 'Latest attempt counts toward cumulative GPA.'
                       : 'All attempts count toward cumulative GPA.'}
                   </p>
                 </div>
               </div>
-              {!isStudent && (
+              {canEditResits ? (
+                <button
+                  type="button"
+                  onClick={() => openRecordModal()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3.5 text-xs font-semibold text-white hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950"
+                >
+                  <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+                  Record resit result
+                </button>
+              ) : (
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Read-only
+                  {isPastYearView ? 'Read-only (past year)' : 'Read-only (full attempt & GPA history)'}
                 </span>
               )}
             </div>
+
+            {resitFeedback && (
+              <div
+                role="status"
+                className="border-b border-emerald-200 bg-emerald-50/80 px-5 py-2.5 text-xs font-medium text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200"
+              >
+                {resitFeedback}
+              </div>
+            )}
 
             {activeScale.resits.length === 0 ? (
               <div className="p-6 text-sm text-slate-500 dark:text-slate-400">
@@ -1076,7 +1232,7 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {activeScale.resits.map((item) => {
                   const draft = resitDrafts[item.courseCode] ?? {
-                    status: item.effectiveStatus,
+                    status: item.savedStatus === 'registered' ? 'registered' : 'pending',
                     note: item.note ?? '',
                   };
                   const statusTone =
@@ -1085,84 +1241,158 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
                       : item.effectiveStatus === 'registered'
                         ? 'text-sky-700 dark:text-sky-400'
                         : 'text-amber-700 dark:text-amber-400';
+                  const hasGpaImpact =
+                    item.cumulativeGpaBeforePass !== null &&
+                    item.cumulativeGpaAfterLatest !== null &&
+                    item.gpaDelta !== null;
 
                   return (
                     <div
                       key={item.courseCode}
-                      className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between"
+                      className="flex flex-col gap-4 px-5 py-4"
                     >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          <span className="font-mono">{item.courseCode}</span> · {item.courseName}
-                        </p>
-                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                          Latest: {item.lastSemesterLabel} · Grade{' '}
-                          <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
-                            {item.latestGrade}
-                          </span>
-                          {item.latestMark !== null ? ` (${formatNum(item.latestMark)})` : ''} ·{' '}
-                          {formatNum(item.creditValue)} cr · {item.attemptCount} attempt
-                          {item.attemptCount === 1 ? '' : 's'}
-                        </p>
-                        {item.autoPassed && (
-                          <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                            Passed (retake verified with credit earned)
+                      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              <span className="font-mono">{item.courseCode}</span> · {item.courseName}
+                            </p>
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {item.kind === 'carry_over' ? 'Carry-over' : 'Resit'}
+                            </span>
+                            <span className={`text-xs font-semibold capitalize ${statusTone}`}>
+                              {item.effectiveStatus}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            Latest: {item.lastSemesterLabel} · Grade{' '}
+                            <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
+                              {item.latestGrade}
+                            </span>
+                            {item.latestMark !== null ? ` (${formatNum(item.latestMark)})` : ''} ·{' '}
+                            {formatNum(item.creditValue)} cr · {item.attemptCount} attempt
+                            {item.attemptCount === 1 ? '' : 's'}
                           </p>
-                        )}
-                        {!isStudent && item.note && (
-                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                            Note: {item.note}
-                          </p>
+                          {hasGpaImpact && (
+                            <p className="mt-1 font-mono text-xs text-slate-700 tabular-nums dark:text-slate-200">
+                              GPA change: {formatGpa(item.cumulativeGpaBeforePass)} →{' '}
+                              {formatGpa(item.cumulativeGpaAfterLatest)}{' '}
+                              <span
+                                className={
+                                  (item.gpaDelta ?? 0) > 0
+                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                    : (item.gpaDelta ?? 0) < 0
+                                      ? 'font-semibold text-rose-700 dark:text-rose-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                }
+                              >
+                                ({(item.gpaDelta ?? 0) >= 0 ? `+${formatGpa(item.gpaDelta)}` : formatGpa(item.gpaDelta)})
+                              </span>
+                            </p>
+                          )}
+                          {item.autoPassed && (
+                            <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                              Passed (verified retake earned credit)
+                            </p>
+                          )}
+                          {item.note && (
+                            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                              Note: {item.note}
+                            </p>
+                          )}
+                        </div>
+
+                        {canEditResits && !item.autoPassed && (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <select
+                              aria-label={`Resit status for ${item.courseCode}`}
+                              value={draft.status}
+                              onChange={(e) =>
+                                setResitDrafts((prev) => ({
+                                  ...prev,
+                                  [item.courseCode]: {
+                                    ...draft,
+                                    status: e.target.value as 'pending' | 'registered',
+                                  },
+                                }))
+                              }
+                              className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="registered">Registered</option>
+                            </select>
+                            <input
+                              type="text"
+                              maxLength={240}
+                              value={draft.note}
+                              onChange={(e) =>
+                                setResitDrafts((prev) => ({
+                                  ...prev,
+                                  [item.courseCode]: { ...draft, note: e.target.value },
+                                }))
+                              }
+                              placeholder="Optional note"
+                              className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 sm:w-44 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingCourse === item.courseCode}
+                              onClick={() => void handleSaveResit(item)}
+                              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Save className="h-4 w-4" aria-hidden="true" />
+                              {savingCourse === item.courseCode ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openRecordModal(item)}
+                              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#0F2942] px-3.5 text-sm font-semibold text-white hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950"
+                            >
+                              <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+                              Record resit result
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      {isStudent && !item.autoPassed ? (
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                          <select
-                            aria-label={`Resit status for ${item.courseCode}`}
-                            value={draft.status}
-                            onChange={(e) =>
-                              setResitDrafts((prev) => ({
-                                ...prev,
-                                [item.courseCode]: {
-                                  ...draft,
-                                  status: e.target.value as ResitStatus,
-                                },
-                              }))
-                            }
-                            className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          >
-                            <option value="pending">Pending</option>
-                            <option value="registered">Registered</option>
-                            <option value="passed">Passed</option>
-                          </select>
-                          <input
-                            type="text"
-                            maxLength={240}
-                            value={draft.note}
-                            onChange={(e) =>
-                              setResitDrafts((prev) => ({
-                                ...prev,
-                                [item.courseCode]: { ...draft, note: e.target.value },
-                              }))
-                            }
-                            placeholder="Optional note (e.g. exam date)"
-                            className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 sm:w-52 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                          />
-                          <button
-                            type="button"
-                            disabled={savingCourse === item.courseCode}
-                            onClick={() => void handleSaveResit(item)}
-                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
-                          >
-                            <Save className="h-4 w-4" aria-hidden="true" />
-                            {savingCourse === item.courseCode ? 'Saving...' : 'Save'}
-                          </button>
+                      {item.attempts.length > 0 && (
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Verified Attempt History
+                          </p>
+                          <div className="space-y-1.5">
+                            {item.attempts.map((a) => (
+                              <div
+                                key={`${item.courseCode}-${a.resultId}-${a.attemptNumber}`}
+                                className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300"
+                              >
+                                <span>
+                                  <span className="font-semibold">Attempt {a.attemptNumber}</span> ·{' '}
+                                  {a.semesterLabel}
+                                </span>
+                                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                  {a.caMark !== null ? `CA ${formatNum(a.caMark)} · ` : ''}
+                                  {a.examMark !== null ? `Exam ${formatNum(a.examMark)} · ` : ''}
+                                  {a.mark !== null ? `Final ${formatNum(a.mark)} · ` : ''}
+                                  Grade <strong className="text-slate-900 dark:text-slate-100">{a.grade}</strong>
+                                  {' · '}
+                                  <span
+                                    className={
+                                      a.earnsCredit
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-amber-700 dark:text-amber-400'
+                                    }
+                                  >
+                                    {a.earnsCredit ? 'Earned credit' : 'No credit'}
+                                  </span>
+                                  {a.cumulativeGpaAfter !== null
+                                    ? ` · Cum GPA ${formatGpa(a.cumulativeGpaAfter)}`
+                                    : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      ) : (
-                        <span className={`text-sm font-semibold capitalize ${statusTone}`}>
-                          {item.effectiveStatus}
-                        </span>
                       )}
                     </div>
                   );
@@ -1172,6 +1402,268 @@ export function GpaPanel({ currentUser }: GpaPanelProps) {
           </section>
         </>
       ) : null}
+
+      {/* Record Resit / Carry-over Result Modal (student only) */}
+      {showRecordModal && canEditResits && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-4 backdrop-blur-xs sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="record-resit-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="record-resit-title"
+                  className="text-lg font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  Record resit or carry-over result
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Keeps all earlier attempts on record and updates GPA under the active retake policy.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRecordModal(false)}
+                aria-label="Close modal"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {recordError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              >
+                {recordError}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleRecordResitSubmit(e)} className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Course code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    readOnly={recordLockedCourse}
+                    value={recordCourseCode}
+                    onChange={(e) => setRecordCourseCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. MTH101"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 read-only:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:read-only:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Attempt type *
+                  </label>
+                  <select
+                    value={recordAttemptType}
+                    onChange={(e) => setRecordAttemptType(e.target.value as 'resit' | 'carry_over')}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="resit">Resit</option>
+                    <option value="carry_over">Carry-over</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Academic year *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={recordAcademicYear}
+                    onChange={(e) => setRecordAcademicYear(e.target.value)}
+                    placeholder="2025/2026"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Semester *
+                  </label>
+                  <select
+                    value={recordSemester}
+                    onChange={(e) =>
+                      setRecordSemester(e.target.value as 'First Semester' | 'Second Semester')
+                    }
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="First Semester">First Semester</option>
+                    <option value="Second Semester">Second Semester</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Course title
+                  </label>
+                  <input
+                    type="text"
+                    value={recordCourseName}
+                    onChange={(e) => setRecordCourseName(e.target.value)}
+                    placeholder="Calculus I"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Credit value
+                  </label>
+                  <input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={recordCreditValue}
+                    onChange={(e) => setRecordCreditValue(e.target.value)}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    CA mark
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={recordCaMark}
+                    onChange={(e) => setRecordCaMark(e.target.value)}
+                    placeholder="22"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Exam mark
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={recordExamMark}
+                    onChange={(e) => setRecordExamMark(e.target.value)}
+                    placeholder="45"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Final mark
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={recordFinalMark}
+                    onChange={(e) => setRecordFinalMark(e.target.value)}
+                    placeholder="67"
+                    className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Grade *
+                  </label>
+                  {activeScale?.scale.scaleType === 'letter' &&
+                  activeScale.scale.letterGrades.length > 0 ? (
+                    <select
+                      required
+                      value={recordGrade}
+                      onChange={(e) => setRecordGrade(e.target.value)}
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    >
+                      {activeScale.scale.letterGrades.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={recordGrade}
+                      onChange={(e) => setRecordGrade(e.target.value.toUpperCase())}
+                      placeholder="B"
+                      className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Optional note
+                </label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={recordNote}
+                  onChange={(e) => setRecordNote(e.target.value)}
+                  placeholder="e.g. Cleared in summer resit session"
+                  className="min-h-[42px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Optional result slip PDF (max 10 MB)
+                </label>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => setRecordPdfFile(e.target.files?.[0] ?? null)}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-800 hover:file:bg-slate-200 dark:text-slate-400 dark:file:bg-slate-800 dark:file:text-slate-200"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={recordVerifyNow}
+                  onChange={(e) => setRecordVerifyNow(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#0F2942] dark:accent-blue-500"
+                />
+                Verify this term result immediately and recalculate GPA
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRecordModal(false)}
+                  className="min-h-[42px] rounded-xl border border-slate-300 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={recordSubmitting}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0F2942] px-5 text-sm font-semibold text-white hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+                >
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  {recordSubmitting ? 'Recording...' : 'Save result'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

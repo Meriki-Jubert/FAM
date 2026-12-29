@@ -3,6 +3,7 @@ import { Router } from 'express';
 import type pg from 'pg';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import type { createAuthMiddleware } from '../middleware/auth.js';
+import { extractRequestedViewYear } from '../middleware/readOnlyYear.js';
 import { getBackupStatus } from '../modules/backup/backupStatus.service.js';
 import { buildParentChildDashboardCards } from '../modules/dashboard/parentDashboard.service.js';
 import {
@@ -23,6 +24,7 @@ export function createDashboardRouter(
 
   router.get('/', asyncHandler(async (req, res) => {
     const user = req.auth!.user;
+    const viewYear = extractRequestedViewYear(req);
 
     if (user.role === 'admin') {
       const stats = await getAdminOverviewStats(pool);
@@ -38,7 +40,7 @@ export function createDashboardRouter(
 
     if (user.role === 'parent') {
       const linkedStudents = await listStudentsForViewer(pool, user);
-      const childCards = await buildParentChildDashboardCards(pool, linkedStudents);
+      const childCards = await buildParentChildDashboardCards(pool, linkedStudents, Date.now(), viewYear);
       res.status(200).json({
         role: 'parent',
         user,

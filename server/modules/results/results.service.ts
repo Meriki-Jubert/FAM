@@ -6,6 +6,7 @@ import {
   findConflictingCourseRow,
   findDuplicateCourseRows,
   formatDuplicateVerifyError,
+  isResultAwaitingResults,
   planExtractedGradeUpserts,
   planResultCaToEnrolledUpdates,
   type IncomingGradeForMerge,
@@ -90,6 +91,7 @@ export interface AcademicResultSummary {
   extractionSource: ExtractionSource | null;
   extractionSummary: PdfExtractionResult | null;
   gradeCount: number;
+  awaitingResults: boolean;
   currentDocument: {
     id: string;
     originalFilename: string;
@@ -420,6 +422,7 @@ interface ResultSummaryRow {
   extraction_source: ExtractionSource | null;
   extraction_summary: PdfExtractionResult | null;
   grade_count: string;
+  has_recorded_marks: boolean;
   doc_id: string | null;
   doc_original_filename: string | null;
   doc_file_size_bytes: string | null;
@@ -463,6 +466,13 @@ function mapSummary(row: ResultSummaryRow): AcademicResultSummary {
     extractionSource: row.extraction_source ?? null,
     extractionSummary: row.extraction_summary ?? null,
     gradeCount: Number.parseInt(row.grade_count, 10) || 0,
+    awaitingResults: isResultAwaitingResults({
+      deletedAt: row.deleted_at ? row.deleted_at.toISOString() : null,
+      status: row.status,
+      hasDocument: row.doc_id !== null,
+      hasRecordedMarks: Boolean(row.has_recorded_marks),
+      printedGpa,
+    }),
     currentDocument: row.doc_id
       ? {
           id: row.doc_id,
@@ -506,6 +516,11 @@ const SUMMARY_SELECT = `
     r.extraction_source,
     r.extraction_summary,
     (SELECT COUNT(*)::text FROM result_grades rg WHERE rg.result_id = r.id) AS grade_count,
+    EXISTS (
+      SELECT 1 FROM result_grades rg
+      WHERE rg.result_id = r.id
+        AND (rg.exam_mark IS NOT NULL OR rg.mark IS NOT NULL OR BTRIM(rg.grade) <> '')
+    ) AS has_recorded_marks,
     d.id AS doc_id,
     d.original_filename AS doc_original_filename,
     d.file_size_bytes::text AS doc_file_size_bytes,
@@ -556,10 +571,10 @@ export async function listResultsForViewer(
     values.push(filters.studentId);
     conditions.push(`r.student_id = $${values.length}`);
   }
-  if (filters.academicYear && filters.academicYear.trim() !== '' && filters.academicYear !== 'all') {
-    values.push(filters.academicYear.trim());
-    conditions.push(`r.academic_year = $${values.length}`);
-  }
+  const normalizedYearFilter =
+    filters.academicYear && filters.academicYear.trim() !== '' && filters.academicYear !== 'all'
+      ? normalizeAcademicYearKey(filters.academicYear.trim()) ?? filters.academicYear.trim()
+      : null;
   if (filters.semester && filters.semester.trim() !== '' && filters.semester !== 'all') {
     values.push(filters.semester.trim());
     conditions.push(`r.semester = $${values.length}`);
@@ -578,7 +593,12 @@ export async function listResultsForViewer(
     `${SUMMARY_SELECT} ${whereClause} ORDER BY r.updated_at DESC, r.created_at DESC`,
     values,
   );
-  return res.rows.map(mapSummary);
+  const mapped = res.rows.map(mapSummary);
+  if (!normalizedYearFilter) return mapped;
+  return mapped.filter(
+    (item) =>
+      (normalizeAcademicYearKey(item.academicYear) ?? item.academicYear.trim()) === normalizedYearFilter,
+  );
 }
 
 export async function getResultDetail(
@@ -749,31 +769,77 @@ export async function saveExtractionResult(
   resultId: string,
   extraction: PdfExtractionResult,
   options: { applySummaryMetrics?: boolean } = { applySummaryMetrics: true },
-): Promise<void> {
+): Promise<{ wasVerified: boolean }> {
   const apply = options.applySummaryMetrics !== false;
-  await pool.query(
-    `UPDATE academic_results
-     SET extraction_status = $2,
-         extraction_source = $3,
-         extraction_summary = $4::jsonb,
-         attempted_credits = CASE WHEN $5::boolean AND $6::numeric IS NOT NULL THEN $6::numeric ELSE attempted_credits END,
-         credits_earned = CASE WHEN $5::boolean AND $7::numeric IS NOT NULL THEN $7::numeric ELSE credits_earned END,
-         printed_gpa = CASE WHEN $5::boolean AND $8::numeric IS NOT NULL THEN $8::numeric ELSE printed_gpa END,
-         printed_gpa_text = CASE WHEN $5::boolean AND $9::text IS NOT NULL THEN $9::text ELSE printed_gpa_text END,
-         updated_at = NOW()
-     WHERE id = $1`,
-    [
-      resultId,
-      extraction.status,
-      extraction.source,
-      JSON.stringify(extraction),
-      apply,
-      extraction.attemptedCredits,
-      extraction.creditsEarned,
-      extraction.printedGpa,
-      extraction.printedGpaText,
-    ],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const lockRes = await client.query<{
+      status: ResultStatus;
+      attempted_credits: string | null;
+      credits_earned: string | null;
+      printed_gpa: string | null;
+      printed_gpa_text: string | null;
+    }>(
+      `SELECT status, attempted_credits, credits_earned, printed_gpa, printed_gpa_text
+       FROM academic_results
+       WHERE id = $1 AND deleted_at IS NULL
+       FOR UPDATE`,
+      [resultId],
+    );
+    const current = lockRes.rows[0];
+    if (!current) {
+      await client.query('ROLLBACK');
+      return { wasVerified: false };
+    }
+
+    const numChanged = (prev: string | null, next: number | null) =>
+      next !== null && (prev === null || Math.abs(Number(prev) - next) > 0.0001);
+    const summaryMetricsWillChange =
+      apply &&
+      (numChanged(current.attempted_credits, extraction.attemptedCredits) ||
+        numChanged(current.credits_earned, extraction.creditsEarned) ||
+        numChanged(current.printed_gpa, extraction.printedGpa) ||
+        (extraction.printedGpaText !== null &&
+          extraction.printedGpaText !== current.printed_gpa_text));
+
+    const wasVerified = current.status === 'verified' && summaryMetricsWillChange;
+
+    await client.query(
+      `UPDATE academic_results
+       SET extraction_status = $2,
+           extraction_source = $3,
+           extraction_summary = $4::jsonb,
+           attempted_credits = CASE WHEN $5::boolean AND $6::numeric IS NOT NULL THEN $6::numeric ELSE attempted_credits END,
+           credits_earned = CASE WHEN $5::boolean AND $7::numeric IS NOT NULL THEN $7::numeric ELSE credits_earned END,
+           printed_gpa = CASE WHEN $5::boolean AND $8::numeric IS NOT NULL THEN $8::numeric ELSE printed_gpa END,
+           printed_gpa_text = CASE WHEN $5::boolean AND $9::text IS NOT NULL THEN $9::text ELSE printed_gpa_text END,
+           status = CASE WHEN $10::boolean THEN 'unverified' ELSE status END,
+           verified_at = CASE WHEN $10::boolean THEN NULL ELSE verified_at END,
+           verified_by = CASE WHEN $10::boolean THEN NULL ELSE verified_by END,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [
+        resultId,
+        extraction.status,
+        extraction.source,
+        JSON.stringify(extraction),
+        apply,
+        extraction.attemptedCredits,
+        extraction.creditsEarned,
+        extraction.printedGpa,
+        extraction.printedGpaText,
+        wasVerified,
+      ],
+    );
+    await client.query('COMMIT');
+    return { wasVerified };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function updateResultSummaryMetrics(
@@ -1313,13 +1379,13 @@ export async function verifyResult(
   verifiedBy: string,
 ): Promise<
   | { ok: true; verifiedAt: string; gradeCount: number }
-  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES' | 'DUPLICATE_COURSE'; error: string }
+  | { ok: false; code: 'NOT_FOUND' | 'NO_GRADES' | 'NO_MARKS' | 'DUPLICATE_COURSE'; error: string }
 > {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const rRes = await client.query<{ id: string }>(
-      'SELECT id FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+    const rRes = await client.query<{ id: string; current_document_id: string | null }>(
+      'SELECT id, current_document_id FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
       [resultId],
     );
     if (!rRes.rows[0]) {
@@ -1327,8 +1393,13 @@ export async function verifyResult(
       return { ok: false, code: 'NOT_FOUND', error: 'Result not found.' };
     }
 
-    const gRowsRes = await client.query<{ course_code: string }>(
-      `SELECT course_code
+    const gRowsRes = await client.query<{
+      course_code: string;
+      exam_mark: string | null;
+      mark: string | null;
+      grade: string;
+    }>(
+      `SELECT course_code, exam_mark, mark, grade
        FROM result_grades
        WHERE result_id = $1
        ORDER BY sort_order ASC, course_code ASC, created_at ASC`,
@@ -1341,6 +1412,18 @@ export async function verifyResult(
         ok: false,
         code: 'NO_GRADES',
         error: 'Add at least one course grade before verifying this result.',
+      };
+    }
+
+    const hasAnyMarks = gRowsRes.rows.some(
+      (g) => g.exam_mark !== null || g.mark !== null || g.grade.trim() !== '',
+    );
+    if (rRes.rows[0].current_document_id === null && !hasAnyMarks) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        code: 'NO_MARKS',
+        error: 'Enter at least one exam mark, final mark, or grade before verifying this result.',
       };
     }
 
@@ -1438,15 +1521,22 @@ export async function findActiveResultByTerm(
 
 /**
  * Syncs non-preview enrolled courses for a student's (academicYear, semester) into
- * the Results tab. Creates a verified semester result with empty exam mark slots if
- * none exists yet; never overwrites already-graded exam marks or final grades.
+ * the Results tab. Creates an unverified semester result shell ("Awaiting results") with
+ * empty exam mark slots if none exists yet; never auto-verifies synced shells and
+ * resets an already-verified result back to unverified whenever courses/CA marks change.
  */
 export async function syncEnrolledCoursesToResult(
   pool: pg.Pool,
   studentId: string,
   academicYear: string,
   semester: string,
-): Promise<{ resultId: string | null; addedCount: number; updatedCount: number }> {
+): Promise<{
+  resultId: string | null;
+  addedCount: number;
+  updatedCount: number;
+  wasVerified: boolean;
+  reason: 'course_synced' | 'ca_synced' | null;
+}> {
   const normYear = normalizeAcademicYearKey(academicYear) ?? academicYear.trim();
   const normSem = canonicalSemesterName(semester) ?? semester.trim();
 
@@ -1471,7 +1561,7 @@ export async function syncEnrolledCoursesToResult(
       (canonicalSemesterName(c.semester) ?? c.semester.trim()) === normSem,
   );
   if (matchingEnrolled.length === 0) {
-    return { resultId: null, addedCount: 0, updatedCount: 0 };
+    return { resultId: null, addedCount: 0, updatedCount: 0, wasVerified: false, reason: null };
   }
 
   const existingResult = await findActiveResultByTerm(pool, studentId, normYear, normSem);
@@ -1480,6 +1570,7 @@ export async function syncEnrolledCoursesToResult(
     await client.query('BEGIN');
 
     let resultId = existingResult?.id ?? null;
+    let priorVerified = false;
     if (!resultId) {
       const [profileRes, scaleRes] = await Promise.all([
         client.query<{ institution: string | null }>(
@@ -1496,10 +1587,20 @@ export async function syncEnrolledCoursesToResult(
       resultId = crypto.randomUUID();
       await client.query(
         `INSERT INTO academic_results
-           (id, student_id, institution, academic_year, semester, grading_scale_id, status, verified_at, verified_by)
-         VALUES ($1, $2, $3, $4, $5, $6, 'verified', NOW(), $2)`,
+           (id, student_id, institution, academic_year, semester, grading_scale_id, status)
+         VALUES ($1, $2, $3, $4, $5, $6, 'unverified')`,
         [resultId, studentId, institution, normYear, normSem, gradingScaleId],
       );
+    } else {
+      const lockRes = await client.query<{ status: ResultStatus }>(
+        'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+        [resultId],
+      );
+      if (!lockRes.rows[0]) {
+        await client.query('ROLLBACK');
+        return { resultId: null, addedCount: 0, updatedCount: 0, wasVerified: false, reason: null };
+      }
+      priorVerified = lockRes.rows[0].status === 'verified';
     }
 
     const existingGradesRes = await client.query<{
@@ -1590,14 +1691,26 @@ export async function syncEnrolledCoursesToResult(
       }
     }
 
-    if (addedCount > 0 || updatedCount > 0) {
-      await client.query(`UPDATE academic_results SET updated_at = NOW() WHERE id = $1`, [
-        resultId,
-      ]);
+    const changed = addedCount > 0 || updatedCount > 0;
+    const wasVerified = priorVerified && changed;
+    if (changed) {
+      if (wasVerified) {
+        await client.query(
+          `UPDATE academic_results
+           SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+           WHERE id = $1`,
+          [resultId],
+        );
+      } else {
+        await client.query(`UPDATE academic_results SET updated_at = NOW() WHERE id = $1`, [
+          resultId,
+        ]);
+      }
     }
 
     await client.query('COMMIT');
-    return { resultId, addedCount, updatedCount };
+    const reason = !wasVerified ? null : addedCount > 0 ? 'course_synced' : 'ca_synced';
+    return { resultId, addedCount, updatedCount, wasVerified, reason };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -1609,7 +1722,7 @@ export async function syncEnrolledCoursesToResult(
 export async function syncAllEnrolledCoursesForStudent(
   pool: pg.Pool,
   studentId: string,
-): Promise<void> {
+): Promise<Array<{ resultId: string; wasVerified: boolean; reason: 'course_synced' | 'ca_synced' | null }>> {
   const res = await pool.query<{ academic_year: string; semester: string }>(
     `SELECT DISTINCT academic_year, semester
      FROM enrolled_courses
@@ -1617,14 +1730,27 @@ export async function syncAllEnrolledCoursesForStudent(
     [studentId],
   );
   const seen = new Set<string>();
+  const outcomes: Array<{
+    resultId: string;
+    wasVerified: boolean;
+    reason: 'course_synced' | 'ca_synced' | null;
+  }> = [];
   for (const row of res.rows) {
     const normYear = normalizeAcademicYearKey(row.academic_year) ?? row.academic_year.trim();
     const normSem = canonicalSemesterName(row.semester) ?? row.semester.trim();
     const key = `${normYear}::${normSem}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    await syncEnrolledCoursesToResult(pool, studentId, normYear, normSem);
+    const synced = await syncEnrolledCoursesToResult(pool, studentId, normYear, normSem);
+    if (synced.resultId && synced.wasVerified) {
+      outcomes.push({
+        resultId: synced.resultId,
+        wasVerified: true,
+        reason: synced.reason,
+      });
+    }
   }
+  return outcomes;
 }
 
 /**
@@ -1637,31 +1763,72 @@ export async function removeUngradedSyncedCourse(
   academicYear: string,
   semester: string,
   courseCode: string,
-): Promise<void> {
+): Promise<{ resultId: string | null; deletedCount: number; wasVerified: boolean }> {
   const existingResult = await findActiveResultByTerm(pool, studentId, academicYear, semester);
-  if (!existingResult) return;
+  if (!existingResult) return { resultId: null, deletedCount: 0, wasVerified: false };
   const targetKey = courseCodeMatchKey(courseCode);
-  const rows = await pool.query<{
-    id: string;
-    course_code: string;
-    exam_mark: string | null;
-    mark: string | null;
-    grade: string;
-  }>(
-    `SELECT id, course_code, exam_mark, mark, grade
-     FROM result_grades
-     WHERE result_id = $1`,
-    [existingResult.id],
-  );
-  for (const r of rows.rows) {
-    if (
-      courseCodeMatchKey(r.course_code) === targetKey &&
-      r.exam_mark === null &&
-      r.mark === null &&
-      r.grade.trim() === ''
-    ) {
-      await pool.query('DELETE FROM result_grades WHERE id = $1', [r.id]);
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const lockRes = await client.query<{ status: ResultStatus }>(
+      'SELECT status FROM academic_results WHERE id = $1 AND deleted_at IS NULL FOR UPDATE',
+      [existingResult.id],
+    );
+    if (!lockRes.rows[0]) {
+      await client.query('ROLLBACK');
+      return { resultId: null, deletedCount: 0, wasVerified: false };
     }
+    const priorVerified = lockRes.rows[0].status === 'verified';
+
+    const rows = await client.query<{
+      id: string;
+      course_code: string;
+      exam_mark: string | null;
+      mark: string | null;
+      grade: string;
+    }>(
+      `SELECT id, course_code, exam_mark, mark, grade
+       FROM result_grades
+       WHERE result_id = $1`,
+      [existingResult.id],
+    );
+    let deletedCount = 0;
+    for (const r of rows.rows) {
+      if (
+        courseCodeMatchKey(r.course_code) === targetKey &&
+        r.exam_mark === null &&
+        r.mark === null &&
+        r.grade.trim() === ''
+      ) {
+        await client.query('DELETE FROM result_grades WHERE id = $1', [r.id]);
+        deletedCount += 1;
+      }
+    }
+
+    const wasVerified = priorVerified && deletedCount > 0;
+    if (deletedCount > 0) {
+      if (wasVerified) {
+        await client.query(
+          `UPDATE academic_results
+           SET status = 'unverified', verified_at = NULL, verified_by = NULL, updated_at = NOW()
+           WHERE id = $1`,
+          [existingResult.id],
+        );
+      } else {
+        await client.query(`UPDATE academic_results SET updated_at = NOW() WHERE id = $1`, [
+          existingResult.id,
+        ]);
+      }
+    }
+
+    await client.query('COMMIT');
+    return { resultId: existingResult.id, deletedCount, wasVerified };
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
   }
 }
 
@@ -1971,3 +2138,42 @@ export async function syncAllResultCaMarksForStudent(
     );
   }
 }
+
+const ONE_TIME_SYNC_KEY = 'p12_one_time_sync_backfill_v1';
+
+/**
+ * One-time startup backfill that aligns historical enrolled courses <-> results
+ * so GET endpoints can stay strictly read-only.
+ */
+export async function syncAllP12RecordsOnce(
+  pool: pg.Pool,
+): Promise<{ ran: boolean; studentsSynced: number }> {
+  const marker = await pool.query<{ key: string }>(
+    'SELECT key FROM app_settings WHERE key = $1',
+    [ONE_TIME_SYNC_KEY],
+  );
+  if (marker.rows.length > 0) {
+    return { ran: false, studentsSynced: 0 };
+  }
+
+  const studentsRes = await pool.query<{ student_id: string }>(
+    `SELECT DISTINCT student_id FROM enrolled_courses
+     UNION
+     SELECT DISTINCT student_id FROM academic_results WHERE deleted_at IS NULL`,
+  );
+
+  for (const row of studentsRes.rows) {
+    await syncAllEnrolledCoursesForStudent(pool, row.student_id);
+    await syncAllResultCaMarksForStudent(pool, row.student_id);
+  }
+
+  await pool.query(
+    `INSERT INTO app_settings (key, value)
+     VALUES ($1, 'true'::jsonb)
+     ON CONFLICT (key) DO NOTHING`,
+    [ONE_TIME_SYNC_KEY],
+  );
+
+  return { ran: true, studentsSynced: studentsRes.rows.length };
+}
+

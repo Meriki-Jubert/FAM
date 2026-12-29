@@ -204,6 +204,7 @@ export interface AcademicResultSummary {
   academicYear: string;
   semester: string;
   status: ResultStatus;
+  awaitingResults: boolean;
   verifiedAt: string | null;
   verifiedByUsername: string | null;
   deletedAt: string | null;
@@ -317,10 +318,27 @@ export interface WeakCourseItem {
   reasons: string[];
 }
 
+export interface ResitAttemptDetail {
+  resultId: string;
+  academicYear: string;
+  semester: string;
+  semesterLabel: string;
+  attemptNumber: number;
+  caMark: number | null;
+  examMark: number | null;
+  mark: number | null;
+  grade: string;
+  gradePoint: number | null;
+  earnsCredit: boolean;
+  semesterGpa: number | null;
+  cumulativeGpaAfter: number | null;
+}
+
 export interface ResitItem {
   courseCode: string;
   courseName: string;
   creditValue: number;
+  kind: 'resit' | 'carry_over';
   lastSemesterLabel: string;
   latestGrade: string;
   latestMark: number | null;
@@ -329,10 +347,14 @@ export interface ResitItem {
   attemptCount: number;
   earnsCreditNow: boolean;
   effectiveStatus: ResitStatus;
-  savedStatus: ResitStatus | null;
+  savedStatus: 'pending' | 'registered' | null;
   autoPassed: boolean;
   note: string | null;
   updatedAt: string | null;
+  cumulativeGpaBeforePass: number | null;
+  cumulativeGpaAfterLatest: number | null;
+  gpaDelta: number | null;
+  attempts: ResitAttemptDetail[];
 }
 
 export interface TargetGpaResult {
@@ -703,6 +725,10 @@ export interface ParentChildDashboardCard {
   relationship: string | null;
   isActive: boolean;
   lastLoginAt: string | null;
+  academicYear?: string;
+  programLevel?: string | null;
+  department?: string | null;
+  isPastYearView?: boolean;
   gpa: {
     hasVerifiedGpa: boolean;
     latestGpa: number | null;
@@ -842,6 +868,8 @@ export interface ToolLaunchResponse {
 }
 
 export type PlannerEnergyLevel = 'low' | 'ok' | 'high';
+export type PlannerDayType = 'school_day' | 'free_day' | 'weekend' | 'holiday';
+export type PlannerSessionPeriod = 'morning' | 'afternoon' | 'night';
 export type PlannerDeadlineKind = 'exam' | 'assignment';
 export type PlannerItemType = 'rest' | 'study' | 'break' | 'relax';
 export type PlannerItemStatus = 'pending' | 'accepted' | 'postponed' | 'dismissed' | 'completed';
@@ -854,6 +882,28 @@ export interface PlannerFixedCommitment {
   endTime: string;
 }
 
+export interface PlannerMealWindow {
+  id: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface PlannerWeekdaySchoolWindow {
+  enabled: boolean;
+  startTime: string;
+  endTime: string;
+}
+
+export type PlannerWeekdaySchoolHoursMap = Record<string, PlannerWeekdaySchoolWindow>;
+
+export interface PlannerSessionWindow {
+  startTime: string;
+  endTime: string;
+}
+
+export type PlannerSessionWindowMap = Record<PlannerSessionPeriod, PlannerSessionWindow>;
+
 export interface PlannerRelaxationActivity {
   id: string;
   label: string;
@@ -864,6 +914,12 @@ export interface PlannerSettingsDTO {
   usualLeaveTime: string;
   usualReturnTime: string;
   bedtime: string;
+  wakeTime: string;
+  weekdaySchoolHours: PlannerWeekdaySchoolHoursMap;
+  meals: PlannerMealWindow[];
+  preferredSessions: PlannerSessionPeriod[];
+  sessionWindows: PlannerSessionWindowMap;
+  preferredBlockMinutes: number;
   fixedCommitments: PlannerFixedCommitment[];
   relaxationActivities: PlannerRelaxationActivity[];
   updatedAt: string | null;
@@ -871,6 +927,7 @@ export interface PlannerSettingsDTO {
 
 export interface PlannerCheckinDTO {
   planDate: string;
+  dayType: PlannerDayType;
   isSchoolDay: boolean;
   returnTime: string | null;
   energy: PlannerEnergyLevel;
@@ -896,6 +953,7 @@ export interface PlannerPlanItemDTO {
   planId: string;
   sortOrder: number;
   itemType: PlannerItemType;
+  sessionPeriod: PlannerSessionPeriod | null;
   subjectKey: string;
   courseCode: string | null;
   courseName: string | null;
@@ -916,10 +974,13 @@ export interface PlannerPlanItemDTO {
 export interface PlannerDayPlanDTO {
   id: string;
   planDate: string;
+  dayType: PlannerDayType;
   isSchoolDay: boolean;
   capMinutes: number;
   plannedStudyMinutes: number;
   summaryNote: string;
+  planSource: 'ai' | 'rules';
+  lastInstruction?: string | null;
   generatedAt: string;
   items: PlannerPlanItemDTO[];
   aiWhySummary?: string | null;
@@ -1458,5 +1519,25 @@ export interface AcademicOutlookDTO<TPayload = unknown> {
   notice: string | null;
 }
 
+export interface AcademicYearHistoryRecordDTO {
+  id: string;
+  studentId: string;
+  academicYear: string;
+  institution: string | null;
+  faculty: string | null;
+  department: string | null;
+  programLevel: string | null;
+  specialization: string | null;
+  source: 'current' | 'manual' | 'backfill';
+  updatedAt: string;
+}
 
-
+export interface SelectableAcademicYearDTO {
+  academicYear: string;
+  startYear: number;
+  hasRecords: boolean;
+  isCurrent: boolean;
+  programLevel: string | null;
+  department: string | null;
+  source: 'current' | 'manual' | 'backfill' | 'none';
+}

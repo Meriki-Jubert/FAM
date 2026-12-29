@@ -4,6 +4,10 @@ import { recordAuditEvent } from '../audit/audit.service.js';
 import { doesGradeEarnCredit, normalizeEarnsCreditMap, resolveGradePoint } from '../gpa/gpaEngine.js';
 import { normalizeGradePointMap } from '../results/flags.js';
 import { getAppSettings } from '../settings/settings.service.js';
+import {
+  normalizeSelectableYear,
+  resolveYearDateBounds,
+} from '../academics/academicYearScope.js';
 import { FOCUS_TIMEZONE, getCurrentSemesterLabel } from './doualaTime.js';
 import {
   aggregateFocusReports,
@@ -608,22 +612,41 @@ export async function getStudentFocusReport(
   pool: pg.Pool,
   studentId: string,
   nowMs: number = Date.now(),
+  rawViewYear?: string | null,
 ): Promise<StudentFocusReport> {
-  await reconcileRunningSessions(pool, studentId, nowMs);
+  const normViewYear = normalizeSelectableYear(rawViewYear);
+  const yearBounds = normViewYear ? resolveYearDateBounds(normViewYear) : null;
+  const isHistoricalSlice = Boolean(yearBounds && nowMs > yearBounds.endMs);
+
+  if (!isHistoricalSlice) {
+    await reconcileRunningSessions(pool, studentId, nowMs);
+  }
 
   const [goals, courses, sessionsRes, deletedRes, appSettings] = await Promise.all([
     getFocusGoals(pool, studentId),
     listFocusCoursesForStudent(pool, studentId),
-    pool.query<FocusSessionRow>(
-      `SELECT id, student_id, course_code, course_name, credit_value, source, status,
-              started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
-              checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
-       FROM focus_sessions
-       WHERE student_id = $1 AND deleted_at IS NULL
-       ORDER BY started_at DESC
-       LIMIT 500`,
-      [studentId],
-    ),
+    yearBounds
+      ? pool.query<FocusSessionRow>(
+          `SELECT id, student_id, course_code, course_name, credit_value, source, status,
+                  started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
+                  checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
+           FROM focus_sessions
+           WHERE student_id = $1 AND deleted_at IS NULL
+             AND started_at >= $2 AND started_at <= $3
+           ORDER BY started_at DESC
+           LIMIT 500`,
+          [studentId, new Date(yearBounds.startMs), new Date(yearBounds.endMs)],
+        )
+      : pool.query<FocusSessionRow>(
+          `SELECT id, student_id, course_code, course_name, credit_value, source, status,
+                  started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
+                  checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
+           FROM focus_sessions
+           WHERE student_id = $1 AND deleted_at IS NULL
+           ORDER BY started_at DESC
+           LIMIT 500`,
+          [studentId],
+        ),
     pool.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count
        FROM focus_sessions
@@ -633,26 +656,31 @@ export async function getStudentFocusReport(
     getAppSettings(pool),
   ]);
 
-  const dtos = sessionsRes.rows.map((r) => toSessionDTO(r, nowMs));
-  const activeSession = dtos.find((d) => d.status === 'running' || d.status === 'paused') ?? null;
+  const effectiveNowMs = isHistoricalSlice && yearBounds ? yearBounds.endMs : nowMs;
+  const dtos = sessionsRes.rows.map((r) => toSessionDTO(r, effectiveNowMs));
+  const activeSession = isHistoricalSlice
+    ? null
+    : (dtos.find((d) => d.status === 'running' || d.status === 'paused') ?? null);
 
   let lastNotice: StudentFocusReport['lastNotice'] = null;
-  if (activeSession?.status === 'paused' && activeSession.pauseReason === 'checkin_timeout') {
-    lastNotice = {
-      code: 'checkin_timeout',
-      message: 'Session was auto-paused because "Still studying?" went unanswered for 5 minutes. Time was counted only up to the prompt.',
-      at: activeSession.startedAt,
-    };
-  } else {
-    const latestAutoStopped = dtos.find((d) => d.status === 'completed' && d.endReason === 'auto_3h');
-    if (latestAutoStopped && latestAutoStopped.endedAt) {
-      const ageMs = nowMs - new Date(latestAutoStopped.endedAt).getTime();
-      if (ageMs >= 0 && ageMs < 24 * 60 * 60 * 1000 && !activeSession) {
-        lastNotice = {
-          code: 'auto_3h',
-          message: `Previous session on ${latestAutoStopped.courseCode} auto-stopped at the 3-hour limit.`,
-          at: latestAutoStopped.endedAt,
-        };
+  if (!isHistoricalSlice) {
+    if (activeSession?.status === 'paused' && activeSession.pauseReason === 'checkin_timeout') {
+      lastNotice = {
+        code: 'checkin_timeout',
+        message: 'Session was auto-paused because "Still studying?" went unanswered for 5 minutes. Time was counted only up to the prompt.',
+        at: activeSession.startedAt,
+      };
+    } else {
+      const latestAutoStopped = dtos.find((d) => d.status === 'completed' && d.endReason === 'auto_3h');
+      if (latestAutoStopped && latestAutoStopped.endedAt) {
+        const ageMs = nowMs - new Date(latestAutoStopped.endedAt).getTime();
+        if (ageMs >= 0 && ageMs < 24 * 60 * 60 * 1000 && !activeSession) {
+          lastNotice = {
+            code: 'auto_3h',
+            message: `Previous session on ${latestAutoStopped.courseCode} auto-stopped at the 3-hour limit.`,
+            at: latestAutoStopped.endedAt,
+          };
+        }
       }
     }
   }
@@ -664,7 +692,7 @@ export async function getStudentFocusReport(
       startedAtMs: new Date(d.startedAt).getTime(),
       countedSeconds: d.liveElapsedSeconds,
     })),
-    nowMs,
+    effectiveNowMs,
   );
 
   const weekByCode = new Map(report.courses.map((c) => [c.courseCode, c.weekSeconds]));
@@ -686,7 +714,7 @@ export async function getStudentFocusReport(
   return {
     studentId,
     timezone: FOCUS_TIMEZONE,
-    serverNow: new Date(nowMs).toISOString(),
+    serverNow: new Date(effectiveNowMs).toISOString(),
     goals,
     activeSession,
     lastNotice,

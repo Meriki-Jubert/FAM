@@ -3,19 +3,29 @@ import { describe, it } from 'node:test';
 import {
   FREE_DAY_MAX_MINUTES,
   MAX_STUDY_BLOCK_MINUTES,
+  MIN_INTER_SESSION_GAP_MINUTES,
   MIN_STUDY_BLOCK_MINUTES,
   SCHOOL_DAY_MAX_MINUTES,
+  computeSevenDayFatigueAdjustment,
   computeStudyBudgetMinutes,
   generateDailyStudyPlan,
   isSubjectSuppressed,
   parseTimeToMinutes,
   rankCourseCandidates,
   resolveBedtimeMinutes,
+  validateEditedPlanItemTime,
+  validateGeneratedPlanSchedule,
   type DismissalStat,
   type PlannerCourseInput,
   type PlannerDeadlineInput,
   type PlannerSettingsInput,
 } from '../server/modules/planner/plannerEngine.js';
+import {
+  buildPiiFreeSchedulePromptPayload,
+  orchestrateAiScheduleWithSingleRetry,
+} from '../server/modules/ai/plannerAi.service.js';
+import type { AiProviderAdapter, ResolvedAiProvider } from '../server/modules/ai/adapters.js';
+import type { AiProviderType } from '../server/modules/ai/presets.js';
 
 const BASE_SETTINGS: PlannerSettingsInput = {
   usualLeaveTime: '07:30',
@@ -343,3 +353,294 @@ describe('Phase 8 Adaptive Study Planner Engine', () => {
     assert.ok(!plan.items.some((i) => i.courseCode === 'ART101'));
   });
 });
+
+describe('Part 2 Session-Based Planner, AI Validation & Retry/Fallback', () => {
+  const SESSION_SETTINGS: PlannerSettingsInput = {
+    usualLeaveTime: '08:00',
+    usualReturnTime: '15:30',
+    bedtime: '22:30',
+    wakeTime: '06:30',
+    meals: [
+      { id: 'breakfast', label: 'Breakfast', startTime: '07:00', endTime: '07:30' },
+      { id: 'lunch', label: 'Lunch', startTime: '13:00', endTime: '13:45' },
+      { id: 'dinner', label: 'Dinner', startTime: '19:30', endTime: '20:15' },
+    ],
+    preferredSessions: ['morning', 'afternoon', 'night'],
+    sessionWindows: {
+      morning: { startTime: '08:00', endTime: '12:00' },
+      afternoon: { startTime: '14:00', endTime: '18:00' },
+      night: { startTime: '18:45', endTime: '22:00' },
+    },
+    preferredBlockMinutes: 45,
+    fixedCommitments: [],
+    relaxationActivities: [{ id: 'r1', label: 'Evening walk', durationMinutes: 25 }],
+  };
+
+  it('plans free days in sessions around ~2.5-3.5h, protects meals, and keeps >=45m between sessions', () => {
+    const courses = [
+      makeCourse({ courseCode: 'CSC201', courseName: 'Algorithms', creditValue: 4, isWeak: true, grade: 'D' }),
+      makeCourse({ courseCode: 'MTH202', courseName: 'Real Analysis', creditValue: 4, missingWeeklyHours: 2 }),
+      makeCourse({ courseCode: 'PHY204', courseName: 'Optics', creditValue: 3 }),
+    ];
+
+    const freePlan = generateDailyStudyPlan({
+      settings: SESSION_SETTINGS,
+      checkin: {
+        planDate: '2026-12-26', // Saturday
+        dayType: 'free_day',
+        isSchoolDay: false,
+        returnTime: null,
+        energy: 'ok',
+        heavyDay: false,
+      },
+      courses,
+      deadlines: [],
+      dismissalStats: [],
+    });
+
+    assert.equal(freePlan.capMinutes, FREE_DAY_MAX_MINUTES);
+    // Realistic free-day pacing (~2.5-3.5h), NOT a 5h marathon
+    assert.ok(freePlan.plannedStudyMinutes >= 135 && freePlan.plannedStudyMinutes <= 225);
+
+    const studyItems = freePlan.items.filter((i) => i.itemType === 'study');
+    assert.ok(studyItems.length >= 2);
+    const periods = new Set(studyItems.map((s) => s.sessionPeriod));
+    assert.ok(periods.size >= 2, 'Free day should spread study across multiple sessions');
+
+    // Never overlaps meals
+    for (const s of studyItems) {
+      const start = parseTimeToMinutes(s.startTime)!;
+      const end = parseTimeToMinutes(s.endTime)!;
+      for (const meal of SESSION_SETTINGS.meals!) {
+        const ms = parseTimeToMinutes(meal.startTime)!;
+        const me = parseTimeToMinutes(meal.endTime)!;
+        assert.equal(start < me && end > ms, false, `Block ${s.startTime}-${s.endTime} overlapped ${meal.label}`);
+      }
+    }
+
+    // Inter-session rest >= MIN_INTER_SESSION_GAP_MINUTES (45 min)
+    const validation = validateGeneratedPlanSchedule(freePlan, {
+      planDate: '2026-12-26',
+      dayType: 'free_day',
+      returnTime: null,
+      settings: SESSION_SETTINGS,
+      allowedCourseCodes: courses.map((c) => c.courseCode),
+    });
+    assert.equal(validation.ok, true, `Expected valid free-day plan, got errors: ${validation.errors.join('; ')}`);
+
+    // Check explicit gap >= 45m between distinct sessions
+    const orderedSessions = ['morning', 'afternoon', 'night'] as const;
+    const ranges = orderedSessions
+      .map((p) => {
+        const blocks = studyItems.filter((i) => i.sessionPeriod === p);
+        if (blocks.length === 0) return null;
+        return {
+          p,
+          firstStart: Math.min(...blocks.map((b) => parseTimeToMinutes(b.startTime)!)),
+          lastEnd: Math.max(...blocks.map((b) => parseTimeToMinutes(b.endTime)!)),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    for (let i = 1; i < ranges.length; i += 1) {
+      assert.ok(
+        ranges[i].firstStart - ranges[i - 1].lastEnd >= MIN_INTER_SESSION_GAP_MINUTES,
+        `Gap between ${ranges[i - 1].p} and ${ranges[i].p} must be >= ${MIN_INTER_SESSION_GAP_MINUTES} min`,
+      );
+    }
+  });
+
+  it('adapts load downward after consecutive heavy recent 7-day study sessions', () => {
+    const recentHeavy = [
+      { planDate: '2026-12-25', studyMinutes: 240 },
+      { planDate: '2026-12-24', studyMinutes: 220 },
+      { planDate: '2026-12-23', studyMinutes: 190 },
+      { planDate: '2026-12-22', studyMinutes: 185 },
+      { planDate: '2026-12-21', studyMinutes: 180 },
+      { planDate: '2026-12-20', studyMinutes: 190 },
+    ];
+    const fatigue = computeSevenDayFatigueAdjustment(recentHeavy, '2026-12-26', false);
+    assert.ok(fatigue.multiplier < 1);
+    assert.ok(fatigue.note);
+
+    const freshBudget = computeStudyBudgetMinutes({
+      isSchoolDay: false,
+      dayType: 'free_day',
+      energy: 'ok',
+      heavyDay: false,
+      lateByMinutes: 0,
+    });
+    const fatiguedBudget = computeStudyBudgetMinutes({
+      isSchoolDay: false,
+      dayType: 'free_day',
+      energy: 'ok',
+      heavyDay: false,
+      lateByMinutes: 0,
+      recent7Days: recentHeavy,
+      planDate: '2026-12-26',
+    });
+    assert.ok(fatiguedBudget.budgetMinutes < freshBudget.budgetMinutes);
+  });
+
+  it('strips PII from AI prompt payload and retries once on invalid AI schedule before falling back cleanly', async () => {
+    const courses = [makeCourse({ courseCode: 'CSC201', courseName: 'Algorithms', creditValue: 4 })];
+    const input = {
+      settings: SESSION_SETTINGS,
+      checkin: {
+        planDate: '2026-12-24', // Thursday (school day 08:00-15:30)
+        dayType: 'school_day' as const,
+        isSchoolDay: true,
+        returnTime: '15:30',
+        energy: 'ok' as const,
+        heavyDay: false,
+      },
+      courses,
+      deadlines: [],
+      dismissalStats: [],
+      recent7Days: [],
+      weakTopics: [],
+      academicDepartment: 'Computer Science',
+      academicLevel: '200',
+      instruction: 'Focus afternoon session',
+    };
+
+    const payloadJson = JSON.stringify(buildPiiFreeSchedulePromptPayload(input));
+    assert.equal('displayName' in JSON.parse(payloadJson), false);
+    assert.equal('username' in JSON.parse(payloadJson), false);
+    assert.equal('matricule' in JSON.parse(payloadJson), false);
+    assert.equal('parent' in JSON.parse(payloadJson), false);
+
+    const provider: ResolvedAiProvider = {
+      id: 'prov-1',
+      name: 'MockAI',
+      providerType: 'gemini',
+      model: 'mock-model',
+      apiKey: 'secret',
+      supportsVision: false,
+      priority: 1,
+      source: 'env',
+    };
+
+    // Case A: First AI output overlaps school hours (10:00-10:45) + unknown course -> server rejects -> retry fixes it
+    let calls = 0;
+    const retrySuccessAdapter: Record<AiProviderType, AiProviderAdapter> = {
+      gemini: {
+        providerType: 'gemini',
+        generate: async () => {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              text: JSON.stringify({
+                whyPlan: 'Bad schedule during school',
+                summaryNote: 'Bad schedule',
+                sessions: [
+                  {
+                    period: 'morning',
+                    blocks: [
+                      {
+                        courseCode: 'FAKE999',
+                        startTime: '10:00',
+                        endTime: '10:45',
+                        suggestedTopic: 'Invalid',
+                        reason: 'Should be rejected',
+                      },
+                    ],
+                  },
+                ],
+                relax: null,
+              }),
+            };
+          }
+          return {
+            text: JSON.stringify({
+              whyPlan: 'Clean afternoon block after school rest',
+              summaryNote: 'Afternoon session',
+              sessions: [
+                {
+                  period: 'afternoon',
+                  blocks: [
+                    {
+                      courseCode: 'CSC201',
+                      startTime: '16:15',
+                      endTime: '17:00',
+                      suggestedTopic: 'Trees & recursion',
+                      reason: 'Core algorithms review',
+                    },
+                  ],
+                },
+              ],
+              relax: { label: 'Evening walk', startTime: '21:15', endTime: '21:40' },
+            }),
+          };
+        },
+      },
+      openai: { providerType: 'openai', generate: async () => ({ text: '{}' }) },
+      claude: { providerType: 'claude', generate: async () => ({ text: '{}' }) },
+      deepseek: { providerType: 'deepseek', generate: async () => ({ text: '{}' }) },
+      openai_compatible: { providerType: 'openai_compatible', generate: async () => ({ text: '{}' }) },
+    };
+
+    const retryOutcome = await orchestrateAiScheduleWithSingleRetry({
+      providers: [provider],
+      input,
+      suppressed: [],
+      allowedCourseCodes: ['CSC201'],
+      adapters: retrySuccessAdapter,
+    });
+    assert.equal(retryOutcome.ok, true);
+    if (retryOutcome.ok) {
+      assert.equal(retryOutcome.retriedInvalidSchedule, true);
+      assert.equal(retryOutcome.plan.planSource, 'ai');
+    }
+    assert.equal(calls, 2);
+
+    // Case B: Persistent malformed JSON / rule violation returns ok: false so service falls back to rules
+    const badJsonAdapter: Record<AiProviderType, AiProviderAdapter> = {
+      ...retrySuccessAdapter,
+      gemini: {
+        providerType: 'gemini',
+        generate: async () => ({ text: 'not valid json at all' }),
+      },
+    };
+    const badOutcome = await orchestrateAiScheduleWithSingleRetry({
+      providers: [provider],
+      input,
+      suppressed: [],
+      allowedCourseCodes: ['CSC201'],
+      adapters: badJsonAdapter,
+    });
+    assert.equal(badOutcome.ok, false);
+  });
+
+  it('rejects manual time edits that overlap meals or other items', () => {
+    const mealOverlap = validateEditedPlanItemTime({
+      itemId: 'item-1',
+      itemType: 'study',
+      startTime: '13:15',
+      endTime: '14:00',
+      otherItems: [],
+      settings: SESSION_SETTINGS,
+      planDate: '2026-12-26',
+      dayType: 'free_day',
+      returnTime: null,
+    });
+    assert.equal(mealOverlap.ok, false);
+
+    const validEdit = validateEditedPlanItemTime({
+      itemId: 'item-1',
+      itemType: 'study',
+      startTime: '15:00',
+      endTime: '15:45',
+      otherItems: [{ id: 'item-2', title: 'Other', startTime: '16:00', endTime: '16:45' }],
+      settings: SESSION_SETTINGS,
+      planDate: '2026-12-26',
+      dayType: 'free_day',
+      returnTime: null,
+    });
+    assert.equal(validEdit.ok, true);
+    if (validEdit.ok) {
+      assert.equal(validEdit.durationMinutes, 45);
+      assert.equal(validEdit.sessionPeriod, 'afternoon');
+    }
+  });
+});
+

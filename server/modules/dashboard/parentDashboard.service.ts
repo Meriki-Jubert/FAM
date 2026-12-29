@@ -8,6 +8,10 @@ import {
 } from '../focus/focus.service.js';
 import { reconcileTimerState, type FocusSessionStateInput } from '../focus/timerEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
+import {
+  getYearScopedAcademicProfile,
+  resolveYearDateBounds,
+} from '../academics/academicYearScope.js';
 import { computeStudentStreak, computeStudentXp, getWeekStartKeyForUtcMs } from '../league/leagueEngine.js';
 import type { StudentSummary } from '../users/users.service.js';
 
@@ -18,6 +22,10 @@ export interface ParentChildDashboardCard {
   relationship: string | null;
   isActive: boolean;
   lastLoginAt: string | null;
+  academicYear: string;
+  programLevel: string | null;
+  department: string | null;
+  isPastYearView: boolean;
   gpa: {
     hasVerifiedGpa: boolean;
     latestGpa: number | null;
@@ -75,6 +83,7 @@ export async function buildParentChildDashboardCards(
   pool: pg.Pool,
   linkedStudents: StudentSummary[],
   nowMs: number = Date.now(),
+  rawViewYear?: string | null,
 ): Promise<ParentChildDashboardCard[]> {
   if (linkedStudents.length === 0) return [];
 
@@ -82,8 +91,16 @@ export async function buildParentChildDashboardCards(
   const weekBounds = getDoualaWeekBounds(nowMs);
   const weekStartKey = getWeekStartKeyForUtcMs(nowMs);
 
-  for (const id of studentIds) {
-    await reconcileRunningSessions(pool, id, nowMs);
+  const scopedProfiles = await Promise.all(
+    linkedStudents.map((s) => getYearScopedAcademicProfile(pool, s.id, rawViewYear, nowMs)),
+  );
+  const scopedById = new Map(linkedStudents.map((s, idx) => [s.id, scopedProfiles[idx]]));
+  const anyCurrentView = scopedProfiles.some((sp) => !sp.isPastYearView);
+
+  if (anyCurrentView) {
+    for (const id of studentIds) {
+      await reconcileRunningSessions(pool, id, nowMs);
+    }
   }
 
   const [sessionsRes, liveStatuses] = await Promise.all([
@@ -116,8 +133,11 @@ export async function buildParentChildDashboardCards(
 
   const cards = await Promise.all(
     linkedStudents.map(async (student): Promise<ParentChildDashboardCard> => {
+      const scoped = scopedById.get(student.id)!;
       const [gpaReport, goals] = await Promise.all([
-        getStudentGpaReport(pool, student.id).catch(() => null),
+        getStudentGpaReport(pool, student.id, {
+          maxAcademicYear: scoped.isPastYearView ? scoped.viewYear : undefined,
+        }).catch(() => null),
         getFocusGoals(pool, student.id),
       ]);
 
@@ -169,8 +189,17 @@ export async function buildParentChildDashboardCards(
         }
       }
 
-      // Compute weekly hours & streak
-      const stuRows = sessionsByStudent.get(student.id) ?? [];
+      // Compute weekly hours & streak (scoped to year bounds when viewing a past year)
+      const yearBounds = scoped.isPastYearView ? resolveYearDateBounds(scoped.viewYear) : null;
+      const stuRows = (sessionsByStudent.get(student.id) ?? []).filter((row) => {
+        if (!yearBounds) return true;
+        const ms = row.started_at.getTime();
+        return ms >= yearBounds.startMs && ms <= yearBounds.endMs;
+      });
+      const cardNowMs = yearBounds ? Math.min(nowMs, yearBounds.endMs) : nowMs;
+      const cardWeekBounds = yearBounds ? getDoualaWeekBounds(cardNowMs) : weekBounds;
+      const cardWeekStartKey = yearBounds ? getWeekStartKeyForUtcMs(cardNowMs) : weekStartKey;
+
       const leagueInputs = stuRows.map((row) => {
         const input: FocusSessionStateInput = {
           id: row.id,
@@ -190,7 +219,7 @@ export async function buildParentChildDashboardCards(
           endReason: row.end_reason,
           durationSeconds: row.duration_seconds,
         };
-        const rec = reconcileTimerState(input, nowMs);
+        const rec = reconcileTimerState(input, cardNowMs);
         return {
           studentId: row.student_id,
           startedAtMs: row.started_at.getTime(),
@@ -199,11 +228,11 @@ export async function buildParentChildDashboardCards(
         };
       });
 
-      const xp = computeStudentXp(leagueInputs, nowMs, weekStartKey);
-      const streak = computeStudentStreak(xp.dailySecondsByDate, nowMs, weekStartKey);
+      const xp = computeStudentXp(leagueInputs, cardNowMs, cardWeekStartKey);
+      const streak = computeStudentStreak(xp.dailySecondsByDate, cardNowMs, cardWeekStartKey);
       let weekSeconds = 0;
       for (const s of leagueInputs) {
-        if (s.startedAtMs >= weekBounds.startMs && s.startedAtMs < weekBounds.endMs) {
+        if (s.startedAtMs >= cardWeekBounds.startMs && s.startedAtMs < cardWeekBounds.endMs) {
           weekSeconds += s.countedSeconds;
         }
       }
@@ -234,6 +263,10 @@ export async function buildParentChildDashboardCards(
         relationship: student.relationship ?? null,
         isActive: student.isActive,
         lastLoginAt: student.lastLoginAt,
+        academicYear: scoped.viewYear,
+        programLevel: scoped.profile.programLevel,
+        department: scoped.profile.department,
+        isPastYearView: scoped.isPastYearView,
         gpa: {
           hasVerifiedGpa,
           latestGpa,

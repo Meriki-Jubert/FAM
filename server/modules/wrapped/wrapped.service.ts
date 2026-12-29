@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type pg from 'pg';
 import { FOCUS_TIMEZONE, formatDoualaDateKey } from '../focus/doualaTime.js';
-import { reconcileRunningSessions } from '../focus/focus.service.js';
 import { reconcileTimerState, type FocusSessionStateInput } from '../focus/timerEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
 import {
@@ -452,7 +451,6 @@ export async function getWrappedReportForPeriod(
     };
   }
 
-  await reconcileRunningSessions(pool, undefined, nowMs);
   const bounds = getWrappedPeriodBounds(period.startDate, period.endDate);
 
   const [sessionsRes, segmentsRes, goalRes, championsRes, gpaReport, verifiedDatesRes] =
@@ -491,7 +489,9 @@ export async function getWrappedReportForPeriod(
          ORDER BY week_start ASC`,
         [period.startDate, period.endDate],
       ),
-      getStudentGpaReport(pool, period.studentId).catch(() => null),
+      getStudentGpaReport(pool, period.studentId, {
+        maxAcademicYear: normalizeAcademicYearKey(period.academicYear) ?? undefined,
+      }).catch(() => null),
       pool.query<{ id: string; verified_at: Date | null }>(
         `SELECT id, verified_at
          FROM academic_results

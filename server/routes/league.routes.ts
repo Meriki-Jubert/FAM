@@ -8,6 +8,10 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import { getFamilyLeague, updateFamilyGoal } from '../modules/league/league.service.js';
 
@@ -30,10 +34,12 @@ export function createLeagueRouter(
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   // GET /api/league — all authenticated users see students-only boards (read-only)
-  router.get('/', asyncHandler(async (_req, res) => {
-    const data = await getFamilyLeague(pool);
+  router.get('/', asyncHandler(async (req, res) => {
+    const viewYear = extractRequestedViewYear(req);
+    const data = await getFamilyLeague(pool, Date.now(), viewYear);
     res.status(200).json({ data });
   }));
 

@@ -10,6 +10,11 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
+import { checkStudentViewYearState } from '../modules/academics/academicYearScope.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import type { StorageHandle } from '../modules/results/storage.js';
 import {
@@ -120,6 +125,7 @@ export function createToolsRouter(
   const router = Router();
 
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool, { allowPaths: [/\/launch$/] }));
 
   // List tools visible to the current user (admin: all; parent/student: approved + own uploads)
   router.get('/', asyncHandler(async (req, res) => {
@@ -585,13 +591,23 @@ export function createToolsRouter(
     );
     const bridgeId = deriveBridgeId(token);
 
+    const rawViewYear = extractRequestedViewYear(req);
+    const yearState = rawViewYear
+      ? await checkStudentViewYearState(
+          pool,
+          viewer.role === 'student' ? viewer.id : null,
+          rawViewYear,
+        )
+      : null;
+    const isPastYear = Boolean(yearState?.isPast);
+
     res.status(200).json({
       launchUrl: `/sandbox/t/${token}/`,
       bridgeId,
       expiresAt,
       versionId: version.id,
       versionNumber: version.versionNumber,
-      canPersist: viewer.role === 'student',
+      canPersist: viewer.role === 'student' && !isPastYear,
     });
   }));
 

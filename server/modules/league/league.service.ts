@@ -8,6 +8,10 @@ import { reconcileRunningSessions } from '../focus/focus.service.js';
 import { reconcileTimerState, type FocusSessionStateInput } from '../focus/timerEngine.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
 import {
+  normalizeSelectableYear,
+  resolveYearDateBounds,
+} from '../academics/academicYearScope.js';
+import {
   computeStudentStreak,
   computeStudentXp,
   computeWeeklyChampionStandings,
@@ -352,15 +356,18 @@ export async function updateFamilyGoal(
 export async function getFamilyLeague(
   pool: pg.Pool,
   nowMs: number = Date.now(),
+  rawViewYear?: string | null,
 ): Promise<FamilyLeagueDTO> {
-  await reconcileRunningSessions(pool, undefined, nowMs);
-  await finalizePastWeeklyChampions(pool, nowMs).catch((err) => {
-    console.error('Weekly champion finalization error:', err instanceof Error ? err.message : String(err));
-  });
+  const normViewYear = normalizeSelectableYear(rawViewYear);
+  const yearBounds = normViewYear ? resolveYearDateBounds(normViewYear) : null;
+  const isHistoricalSlice = Boolean(yearBounds && nowMs > yearBounds.endMs);
 
-  const weekBounds = getDoualaWeekBounds(nowMs);
-  const weekStart = weekBounds.label.slice(0, 10);
-  const weekEnd = getWeekEndKeyForStartKey(weekStart);
+  if (!isHistoricalSlice) {
+    await reconcileRunningSessions(pool, undefined, nowMs);
+    await finalizePastWeeklyChampions(pool, nowMs).catch((err) => {
+      console.error('Weekly champion finalization error:', err instanceof Error ? err.message : String(err));
+    });
+  }
 
   const [studentsRes, sessionsRes, segmentsRes, goalsRes, familyGoalRaw, pastRes] = await Promise.all([
     pool.query<StudentRow>(
@@ -369,42 +376,98 @@ export async function getFamilyLeague(
        WHERE role = 'student' AND is_active = TRUE
        ORDER BY display_name ASC`,
     ),
-    pool.query<SessionDbRow>(
-      `SELECT id, student_id, course_code, course_name, credit_value, source, status,
-              started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
-              checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
-       FROM focus_sessions
-       WHERE deleted_at IS NULL`,
-    ),
-    pool.query<SegmentDbRow>(
-      `SELECT seg.session_id, seg.started_at, seg.ended_at
-       FROM focus_session_segments seg
-       JOIN focus_sessions s ON s.id = seg.session_id
-       WHERE s.deleted_at IS NULL
-       ORDER BY seg.started_at ASC`,
-    ),
+    yearBounds
+      ? pool.query<SessionDbRow>(
+          `SELECT id, student_id, course_code, course_name, credit_value, source, status,
+                  started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
+                  checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
+           FROM focus_sessions
+           WHERE deleted_at IS NULL
+             AND started_at >= $1
+             AND started_at <= $2`,
+          [new Date(yearBounds.startMs), new Date(yearBounds.endMs)],
+        )
+      : pool.query<SessionDbRow>(
+          `SELECT id, student_id, course_code, course_name, credit_value, source, status,
+                  started_at, last_resumed_at, accumulated_seconds, last_checkin_at,
+                  checkin_prompted_at, pause_reason, ended_at, end_reason, duration_seconds
+           FROM focus_sessions
+           WHERE deleted_at IS NULL`,
+        ),
+    yearBounds
+      ? pool.query<SegmentDbRow>(
+          `SELECT seg.session_id, seg.started_at, seg.ended_at
+           FROM focus_session_segments seg
+           JOIN focus_sessions s ON s.id = seg.session_id
+           WHERE s.deleted_at IS NULL
+             AND s.started_at >= $1
+             AND s.started_at <= $2
+           ORDER BY seg.started_at ASC`,
+          [new Date(yearBounds.startMs), new Date(yearBounds.endMs)],
+        )
+      : pool.query<SegmentDbRow>(
+          `SELECT seg.session_id, seg.started_at, seg.ended_at
+           FROM focus_session_segments seg
+           JOIN focus_sessions s ON s.id = seg.session_id
+           WHERE s.deleted_at IS NULL
+           ORDER BY seg.started_at ASC`,
+        ),
     pool.query<{ student_id: string; weekly_target_minutes: number }>(
       `SELECT student_id, weekly_target_minutes FROM focus_goals`,
     ),
     getFamilyGoal(pool),
-    pool.query<{
-      week_start: string;
-      week_end: string;
-      week_label: string;
-      winner_student_ids: string[];
-      winner_names: string[];
-      total_score: string;
-      is_tie: boolean;
-      breakdown: Record<string, unknown>;
-      finalized_at: Date;
-    }>(
-      `SELECT week_start, week_end, week_label, winner_student_ids, winner_names,
-              total_score, is_tie, breakdown, finalized_at
-       FROM league_weekly_champions
-       ORDER BY week_start DESC
-       LIMIT 24`,
-    ),
+    yearBounds
+      ? pool.query<{
+          week_start: string;
+          week_end: string;
+          week_label: string;
+          winner_student_ids: string[];
+          winner_names: string[];
+          total_score: string;
+          is_tie: boolean;
+          breakdown: Record<string, unknown>;
+          finalized_at: Date;
+        }>(
+          `SELECT week_start, week_end, week_label, winner_student_ids, winner_names,
+                  total_score, is_tie, breakdown, finalized_at
+           FROM league_weekly_champions
+           WHERE week_start >= $1 AND week_end <= $2
+           ORDER BY week_start DESC
+           LIMIT 24`,
+          [yearBounds.startDateKey, yearBounds.endDateKey],
+        )
+      : pool.query<{
+          week_start: string;
+          week_end: string;
+          week_label: string;
+          winner_student_ids: string[];
+          winner_names: string[];
+          total_score: string;
+          is_tie: boolean;
+          breakdown: Record<string, unknown>;
+          finalized_at: Date;
+        }>(
+          `SELECT week_start, week_end, week_label, winner_student_ids, winner_names,
+                  total_score, is_tie, breakdown, finalized_at
+           FROM league_weekly_champions
+           ORDER BY week_start DESC
+           LIMIT 24`,
+        ),
   ]);
+
+  let effectiveNowMs = nowMs;
+  if (isHistoricalSlice && yearBounds) {
+    let latestSessionMs = 0;
+    for (const row of sessionsRes.rows) {
+      const ms = (row.ended_at ?? row.started_at).getTime();
+      if (ms > latestSessionMs) latestSessionMs = ms;
+    }
+    effectiveNowMs = latestSessionMs > 0 ? Math.min(latestSessionMs, yearBounds.endMs) : yearBounds.endMs;
+  }
+
+  const weekBounds = getDoualaWeekBounds(effectiveNowMs);
+  const weekStart = weekBounds.label.slice(0, 10);
+  const weekEnd = getWeekEndKeyForStartKey(weekStart);
 
   const targetMinutesByStudent = new Map(
     goalsRes.rows.map((g) => [g.student_id, g.weekly_target_minutes]),
@@ -419,7 +482,7 @@ export async function getFamilyLeague(
 
   const sessionsByStudent = new Map<string, LeagueSessionInput[]>();
   for (const row of sessionsRes.rows) {
-    const li = sessionRowToLeagueInput(row, nowMs, segmentsBySession.get(row.id));
+    const li = sessionRowToLeagueInput(row, effectiveNowMs, segmentsBySession.get(row.id));
     const list = sessionsByStudent.get(row.student_id) ?? [];
     list.push(li);
     sessionsByStudent.set(row.student_id, list);
@@ -429,7 +492,9 @@ export async function getFamilyLeague(
   const students = studentsRes.rows;
   const gpaReports = await Promise.all(
     students.map((s) =>
-      getStudentGpaReport(pool, s.id).catch(() => null),
+      getStudentGpaReport(pool, s.id, {
+        maxAcademicYear: normViewYear ?? undefined,
+      }).catch(() => null),
     ),
   );
 
@@ -460,8 +525,8 @@ export async function getFamilyLeague(
   for (let i = 0; i < students.length; i += 1) {
     const stu = students[i];
     const stuSessions = sessionsByStudent.get(stu.id) ?? [];
-    const xp = computeStudentXp(stuSessions, nowMs, weekStart);
-    const streak = computeStudentStreak(xp.dailySecondsByDate, nowMs, weekStart);
+    const xp = computeStudentXp(stuSessions, effectiveNowMs, weekStart);
+    const streak = computeStudentStreak(xp.dailySecondsByDate, effectiveNowMs, weekStart);
 
     let weekSeconds = 0;
     for (const s of stuSessions) {
@@ -517,7 +582,7 @@ export async function getFamilyLeague(
       weekStartMs: weekBounds.startMs,
       weekEndMs: weekBounds.endMs,
       weekStartKey: weekStart,
-      nowMs,
+      nowMs: effectiveNowMs,
       longestStreak: streak.longestStreak,
       currentStreak: streak.currentStreak,
       passedResitCount,

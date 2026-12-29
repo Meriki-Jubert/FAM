@@ -1579,7 +1579,6 @@ export async function resetSystemData(params: {
   backupDir: string;
   currentAdminUserId: string;
   currentSessionId: string | null;
-  createSafetyBackup?: boolean;
   keepAiProviders?: boolean;
   keepGradingScales?: boolean;
 }): Promise<SystemResetResultDTO> {
@@ -1589,23 +1588,25 @@ export async function resetSystemData(params: {
     backupDir,
     currentAdminUserId,
     currentSessionId,
-    createSafetyBackup = true,
     keepAiProviders = true,
     keepGradingScales = true,
   } = params;
 
   return withBackupLock(async () => {
-    let safetyBackupFilename: string | null = null;
-    if (createSafetyBackup && isBackupDirWritable(backupDir)) {
-      const safety = await createBackupBuffer(pool, storageDir);
-      const saved = await saveBackupBufferToDisk(
-        backupDir,
-        safety.buffer,
-        'safety',
-        safety.createdAt,
+    if (!isBackupDirWritable(backupDir)) {
+      throw new BackupReadOnlyError(
+        'Cannot reset system database: backup directory is read-only or unavailable, so a mandatory safety backup cannot be created first.',
       );
-      safetyBackupFilename = saved.archive.filename;
     }
+
+    const safety = await createBackupBuffer(pool, storageDir);
+    const saved = await saveBackupBufferToDisk(
+      backupDir,
+      safety.buffer,
+      'safety',
+      safety.createdAt,
+    );
+    const safetyBackupFilename = saved.archive.filename;
 
     const storageFilesRemoved = collectDirectoryEntries(storageDir).length;
     const stagedEmpty = stageStorageRestore(storageDir, []);

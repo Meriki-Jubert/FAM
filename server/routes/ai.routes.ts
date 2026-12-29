@@ -9,6 +9,7 @@ import {
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
+import { createReadOnlyYearGuard } from '../middleware/readOnlyYear.js';
 import { buildCompactAcademicContextPrompt } from '../modules/academics/academicContext.service.js';
 import {
   acknowledgeAiNotice,
@@ -164,6 +165,7 @@ export function createAiRouter(
 ): Router {
   const router = Router();
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   // Status, first-use notice, daily usage, and available providers (never exposes keys)
   router.get('/status', requireRole(pool, 'student', 'parent', 'admin'), asyncHandler(async (req, res) => {

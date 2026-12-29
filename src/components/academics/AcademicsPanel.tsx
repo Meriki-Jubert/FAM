@@ -34,6 +34,7 @@ import type {
   HolidayPrepPayload,
   ParentBriefPayload,
   ParsedRegistrationCourseDTO,
+  SelectableAcademicYearDTO,
   SemesterName,
   StudentAcademicProfileDTO,
   StudentSummary,
@@ -42,6 +43,9 @@ import type {
 
 interface AcademicsPanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
+  viewYear?: string;
+  onYearsUpdated?: () => void;
   onOpenPlanner?: () => void;
   onOpenAiTutor?: () => void;
 }
@@ -107,10 +111,13 @@ const LEVEL_PRESETS = ['100', '200', '300', '400', '500', 'Masters'] as const;
 
 export function AcademicsPanel({
   currentUser,
+  isPastYearView = false,
+  viewYear,
+  onYearsUpdated,
   onOpenPlanner,
   onOpenAiTutor,
 }: AcademicsPanelProps) {
-  const canEdit = currentUser.role === 'student' || currentUser.role === 'admin';
+  const canEdit = (currentUser.role === 'student' || currentUser.role === 'admin') && !isPastYearView;
   const isParent = currentUser.role === 'parent';
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
@@ -181,6 +188,15 @@ export function AcademicsPanel({
   const [outlook, setOutlook] = useState<AcademicOutlookDTO | null>(null);
   const [outlookLoading, setOutlookLoading] = useState(false);
 
+  // Academic Year History (2015/2016..current Level & Department)
+  const [yearRecords, setYearRecords] = useState<SelectableAcademicYearDTO[]>([]);
+  const [showYearHistory, setShowYearHistory] = useState(false);
+  const [showAllYearHistoryRows, setShowAllYearHistoryRows] = useState(false);
+  const [editingYearRow, setEditingYearRow] = useState<string | null>(null);
+  const [yrLevelInput, setYrLevelInput] = useState('');
+  const [yrDeptInput, setYrDeptInput] = useState('');
+  const [savingYearHist, setSavingYearHist] = useState(false);
+
   const syncProfileForm = (p: StudentAcademicProfileDTO) => {
     setInstitution(p.institution ?? '');
     setFaculty(p.faculty ?? '');
@@ -249,7 +265,7 @@ export function AcademicsPanel({
     setLoading(true);
     setError(null);
     try {
-      const [profRes, coursesRes, historyRes, summaryRes] = await Promise.all([
+      const [profRes, coursesRes, historyRes, summaryRes, yearsRes] = await Promise.all([
         apiRequest<{ profile: StudentAcademicProfileDTO }>(`/api/academics/students/${targetId}/profile`),
         apiRequest<{ courses: EnrolledCourseDTO[] }>(`/api/academics/students/${targetId}/courses`),
         apiRequest<{ history: CourseAttemptHistoryGroupDTO[] }>(
@@ -258,12 +274,14 @@ export function AcademicsPanel({
         apiRequest<{ sourcesSummary: AcademicContextSourceItemDTO[] }>(
           `/api/academics/students/${targetId}/ai-context-summary`,
         ),
+        apiRequest<{ years: SelectableAcademicYearDTO[] }>(`/api/academics/students/${targetId}/years`),
       ]);
       setProfile(profRes.profile);
       syncProfileForm(profRes.profile);
       setCourses(coursesRes.courses);
       setAttemptHistory(historyRes.history);
       setContextSources(summaryRes.sourcesSummary);
+      setYearRecords(yearsRes.years ?? []);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load academics.');
     } finally {
@@ -275,8 +293,15 @@ export function AcademicsPanel({
     if (selectedStudentId) {
       void loadAcademicsData(selectedStudentId);
       setOutlook(null);
+      setEditingYearRow(null);
     }
   }, [selectedStudentId, loadAcademicsData]);
+
+  useEffect(() => {
+    if (isPastYearView && activeTab === 'outlook') {
+      setActiveTab('courses');
+    }
+  }, [isPastYearView, activeTab]);
 
   const loadOutlook = useCallback(
     async (scope: AcademicOutlookScope, refresh = false) => {
@@ -304,10 +329,10 @@ export function AcademicsPanel({
   );
 
   useEffect(() => {
-    if (activeTab === 'outlook' && selectedStudentId && !outlook && !outlookLoading) {
+    if (!isPastYearView && activeTab === 'outlook' && selectedStudentId && !outlook && !outlookLoading) {
       void loadOutlook(outlookScope, false);
     }
-  }, [activeTab, selectedStudentId, outlook, outlookLoading, outlookScope, loadOutlook]);
+  }, [isPastYearView, activeTab, selectedStudentId, outlook, outlookLoading, outlookScope, loadOutlook]);
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -340,6 +365,7 @@ export function AcademicsPanel({
       setShowProfileEditor(false);
       setOutlook(null);
       setNotice({ tone: 'success', text: 'Academic profile and active term saved.' });
+      onYearsUpdated?.();
       void loadAcademicsData(selectedStudentId);
     } catch (err) {
       setNotice({
@@ -379,6 +405,7 @@ export function AcademicsPanel({
             ? `Active term updated to ${res.profile.academicYear ?? academicYear} · ${res.profile.semester ?? semester} (dates synced to Semester Wrapped).`
             : `Active term updated to ${res.profile.academicYear ?? academicYear} · ${res.profile.semester ?? semester}.`,
       });
+      onYearsUpdated?.();
       void loadAcademicsData(selectedStudentId);
     } catch (err) {
       setNotice({
@@ -419,6 +446,7 @@ export function AcademicsPanel({
       setShowAddCourse(false);
       setOutlook(null);
       setNotice({ tone: 'success', text: 'Course saved to your academic record.' });
+      onYearsUpdated?.();
       void loadAcademicsData(selectedStudentId);
     } catch (err) {
       setNotice({
@@ -439,6 +467,7 @@ export function AcademicsPanel({
       });
       setCourses((prev) => prev.filter((c) => c.id !== courseId));
       setOutlook(null);
+      onYearsUpdated?.();
       setNotice({ tone: 'success', text: 'Course removed.' });
     } catch (err) {
       setNotice({
@@ -579,6 +608,7 @@ export function AcademicsPanel({
       setPdfDraftIsPreview(false);
       setOutlook(null);
       setNotice({ tone: 'success', text: 'Courses imported from registration PDF.' });
+      onYearsUpdated?.();
       void loadAcademicsData(selectedStudentId);
     } catch (err) {
       setNotice({
@@ -587,6 +617,33 @@ export function AcademicsPanel({
       });
     } finally {
       setSavingPdfDrafts(false);
+    }
+  };
+
+  const handleSaveYearHistory = async (targetYear: string) => {
+    if (!selectedStudentId || !canEdit) return;
+    setSavingYearHist(true);
+    setNotice(null);
+    try {
+      const slug = encodeURIComponent(targetYear.replace('/', '-'));
+      await apiRequest(`/api/academics/students/${selectedStudentId}/year-history/${slug}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          programLevel: yrLevelInput.trim() || null,
+          department: yrDeptInput.trim() || null,
+        }),
+      });
+      setEditingYearRow(null);
+      setNotice({ tone: 'success', text: `Saved ${targetYear} level and department.` });
+      onYearsUpdated?.();
+      void loadAcademicsData(selectedStudentId);
+    } catch (err) {
+      setNotice({
+        tone: 'error',
+        text: err instanceof ApiError ? err.message : 'Could not update year history.',
+      });
+    } finally {
+      setSavingYearHist(false);
     }
   };
 
@@ -707,7 +764,7 @@ export function AcademicsPanel({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {onOpenPlanner && currentUser.role === 'student' && (
+                {!isPastYearView && onOpenPlanner && currentUser.role === 'student' && (
                   <button
                     type="button"
                     onClick={onOpenPlanner}
@@ -1044,6 +1101,130 @@ export function AcademicsPanel({
             )}
           </section>
 
+          {/* Collapsible Academic Year History (2015/2016..current Level & Department) */}
+          {yearRecords.length > 0 && (
+            <section className="rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setShowYearHistory((v) => !v)}
+                aria-expanded={showYearHistory}
+                className="flex min-h-[48px] w-full items-center justify-between gap-3 px-5 py-3 text-left"
+              >
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Academic Year History (Level &amp; Department)
+                  </span>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {yearRecords.filter((y) => y.hasRecords || y.isCurrent).length} active
+                  </span>
+                </div>
+                {showYearHistory ? (
+                  <ChevronUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                )}
+              </button>
+
+              {showYearHistory && (
+                <div className="space-y-3 border-t border-slate-100 px-5 py-4 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                    <span>
+                      Track which level and department applied in each academic year (past years backfill cleanly unless customized).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllYearHistoryRows((v) => !v)}
+                      className="font-semibold text-[#0F2942] hover:underline dark:text-blue-400"
+                    >
+                      {showAllYearHistoryRows ? 'Show years with records only' : 'Show all years (2015/2016+)'}
+                    </button>
+                  </div>
+
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                    {(showAllYearHistoryRows
+                      ? yearRecords
+                      : yearRecords.filter((y) => y.hasRecords || y.isCurrent || y.source === 'manual')
+                    ).map((yr) => {
+                      const isEditingRow = editingYearRow === yr.academicYear;
+                      return (
+                        <div key={yr.academicYear} className="px-4 py-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                                {yr.academicYear}
+                              </span>
+                              {yr.isCurrent && (
+                                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  Current
+                                </span>
+                              )}
+                              {!yr.isCurrent && yr.hasRecords && (
+                                <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
+                                  Has records
+                                </span>
+                              )}
+                              <span className="text-slate-600 dark:text-slate-300">
+                                {yr.programLevel ? `Level ${yr.programLevel}` : 'Level not set'}
+                                {' · '}
+                                {yr.department || 'Department not set'}
+                              </span>
+                            </div>
+
+                            {canEdit && !yr.isCurrent && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingRow) {
+                                    setEditingYearRow(null);
+                                  } else {
+                                    setEditingYearRow(yr.academicYear);
+                                    setYrLevelInput(yr.programLevel ?? '');
+                                    setYrDeptInput(yr.department ?? profile?.department ?? '');
+                                  }
+                                }}
+                                className="min-h-[34px] rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                              >
+                                {isEditingRow ? 'Cancel' : 'Edit'}
+                              </button>
+                            )}
+                          </div>
+
+                          {isEditingRow && canEdit && (
+                            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <input
+                                type="text"
+                                value={yrLevelInput}
+                                onChange={(e) => setYrLevelInput(e.target.value)}
+                                placeholder="Level (e.g. 200)"
+                                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                              />
+                              <input
+                                type="text"
+                                value={yrDeptInput}
+                                onChange={(e) => setYrDeptInput(e.target.value)}
+                                placeholder="Department"
+                                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingYearHist}
+                                onClick={() => void handleSaveYearHistory(yr.academicYear)}
+                                className="min-h-[38px] rounded-lg bg-[#0F2942] px-3 text-xs font-semibold text-white disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950"
+                              >
+                                {savingYearHist ? 'Saving...' : 'Save year'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Compact Summary Metrics */}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -1074,7 +1255,9 @@ export function AcademicsPanel({
 
           {/* Section Switcher */}
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900"
+            className={`grid gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900 ${
+              isPastYearView ? 'grid-cols-2' : 'grid-cols-3'
+            }`}
             role="tablist"
             aria-label="Academics sections"
           >
@@ -1104,19 +1287,21 @@ export function AcademicsPanel({
             >
               Resits History
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'outlook'}
-              onClick={() => setActiveTab('outlook')}
-              className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors sm:text-sm ${
-                activeTab === 'outlook'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              AI Outlook
-            </button>
+            {!isPastYearView && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'outlook'}
+                onClick={() => setActiveTab('outlook')}
+                className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors sm:text-sm ${
+                  activeTab === 'outlook'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                AI Outlook
+              </button>
+            )}
           </div>
 
           {/* SECTION 1: Enrolled Courses, Registration PDF Import & CA Tracking */}
@@ -1359,10 +1544,12 @@ export function AcademicsPanel({
                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
                   <BookOpen className="mx-auto h-7 w-7 text-slate-400" aria-hidden="true" />
                   <p className="mt-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                    No active semester courses yet
+                    {isPastYearView ? 'No records for this year' : 'No active semester courses yet'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Add your current courses manually or upload your Form B registration PDF so the planner focuses only on this term.
+                    {isPastYearView
+                      ? `No enrolled courses were recorded for ${viewYear ?? 'this academic year'}.`
+                      : 'Add your current courses manually or upload your Form B registration PDF so the planner focuses only on this term.'}
                   </p>
                 </div>
               ) : (
@@ -1621,7 +1808,7 @@ export function AcademicsPanel({
           )}
 
           {/* SECTION 3: Unified AI Academic Outlook & Holiday Prep */}
-          {activeTab === 'outlook' && (
+          {!isPastYearView && activeTab === 'outlook' && (
             <section className="space-y-4">
               {!isParent && (
                 <div className="flex flex-wrap items-center justify-between gap-2">

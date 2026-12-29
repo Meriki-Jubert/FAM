@@ -11,6 +11,10 @@ import {
   type createAuthMiddleware,
 } from '../middleware/auth.js';
 import {
+  createReadOnlyYearGuard,
+  extractRequestedViewYear,
+} from '../middleware/readOnlyYear.js';
+import {
   listAuditLogs,
   recordAuditEvent,
   type AuditOutcome,
@@ -49,7 +53,6 @@ import {
   replaceResultDocument,
   saveExtractionResult,
   softDeleteResult,
-  syncAllEnrolledCoursesForStudent,
   updateGradeEntry,
   updateResultSummaryMetrics,
   upsertExtractedGradesBatch,
@@ -159,6 +162,7 @@ export function createResultsRouter(
   };
 
   router.use((req, res, next) => void requireAuth(req, res, next));
+  router.use(createReadOnlyYearGuard(pool));
 
   function redactExtractionForViewer<
     T extends {
@@ -293,24 +297,17 @@ export function createResultsRouter(
       }
     }
 
-    const academicYear = typeof req.query.academicYear === 'string' ? req.query.academicYear : undefined;
+    const requestedViewYear = extractRequestedViewYear(req);
+    const explicitYear = typeof req.query.academicYear === 'string' ? req.query.academicYear : undefined;
+    const academicYear =
+      explicitYear && explicitYear !== 'all'
+        ? explicitYear
+        : requestedViewYear ?? explicitYear;
     const semester = typeof req.query.semester === 'string' ? req.query.semester : undefined;
     const statusRaw = typeof req.query.status === 'string' ? req.query.status : undefined;
     const status: ResultStatus | undefined =
       statusRaw === 'verified' || statusRaw === 'unverified' ? statusRaw : undefined;
     const includeDeleted = req.query.includeDeleted === '1' || req.query.includeDeleted === 'true';
-
-    // Ensure any courses already registered in Academics appear in the Results list with empty exam slots.
-    if (viewer.role === 'student') {
-      await syncAllEnrolledCoursesForStudent(pool, viewer.id);
-    } else if (studentIdRaw) {
-      await syncAllEnrolledCoursesForStudent(pool, studentIdRaw);
-    } else {
-      const accessibleStudents = await listStudentsForViewer(pool, viewer);
-      for (const s of accessibleStudents) {
-        await syncAllEnrolledCoursesForStudent(pool, s.id);
-      }
-    }
 
     const results = await listResultsForViewer(pool, viewer, {
       studentId: studentIdRaw,
@@ -382,7 +379,7 @@ export function createResultsRouter(
 
         let resultId: string;
         let documentId: string;
-        let attachedToExisting = false;
+        let attachedWasVerified = false;
 
         if (existingSynced && existingSynced.currentDocumentId === null) {
           const attached = await replaceResultDocument(pool, {
@@ -396,7 +393,7 @@ export function createResultsRouter(
           });
           resultId = existingSynced.id;
           documentId = attached.newDocumentId;
-          attachedToExisting = true;
+          attachedWasVerified = attached.wasVerified;
         } else {
           const created = await createResultWithDocument(pool, {
             studentId,
@@ -425,10 +422,9 @@ export function createResultsRouter(
           env: aiEnv,
           allowRawScannedSend: false,
         });
-        await saveExtractionResult(pool, created.resultId, extraction, {
+        const extractionSave = await saveExtractionResult(pool, created.resultId, extraction, {
           applySummaryMetrics: true,
         });
-        void attachedToExisting;
 
         await recordAuditEvent(pool, {
           actorUserId: req.auth!.user.id,
@@ -448,6 +444,21 @@ export function createResultsRouter(
           ipAddress: getClientIp(req),
           userAgent: getUserAgent(req),
         });
+
+        if (attachedWasVerified || extractionSave.wasVerified) {
+          await recordAuditEvent(pool, {
+            actorUserId: req.auth!.user.id,
+            targetUserId: studentId,
+            action: 'result.unverified',
+            outcome: 'success',
+            details: {
+              resultId: created.resultId,
+              reason: attachedWasVerified ? 'pdf_merged' : 'extraction_summary_updated',
+            },
+            ipAddress: getClientIp(req),
+            userAgent: getUserAgent(req),
+          });
+        }
 
         await recordAuditEvent(pool, {
           actorUserId: req.auth!.user.id,
@@ -799,7 +810,9 @@ export function createResultsRouter(
     const extraction = await extractResultFromPdfBuffer(buffer, {
       gradePoints: existing.gradingScaleGradePoints,
     });
-    await saveExtractionResult(pool, existing.id, extraction, { applySummaryMetrics: true });
+    const extractionSave = await saveExtractionResult(pool, existing.id, extraction, {
+      applySummaryMetrics: true,
+    });
 
     await recordAuditEvent(pool, {
       actorUserId: req.auth!.user.id,
@@ -815,6 +828,18 @@ export function createResultsRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+
+    if (extractionSave.wasVerified) {
+      await recordAuditEvent(pool, {
+        actorUserId: req.auth!.user.id,
+        targetUserId: existing.studentId,
+        action: 'result.unverified',
+        outcome: 'success',
+        details: { resultId: existing.id, reason: 'extraction_summary_updated' },
+        ipAddress: getClientIp(req),
+        userAgent: getUserAgent(req),
+      });
+    }
 
     const updated = await getResultDetail(pool, existing.id);
     res.status(200).json({ result: updated });
@@ -877,7 +902,9 @@ export function createResultsRouter(
         env: aiEnv,
         allowRawScannedSend: true,
       });
-      await saveExtractionResult(pool, existing.id, extraction, { applySummaryMetrics: true });
+      const extractionSave = await saveExtractionResult(pool, existing.id, extraction, {
+        applySummaryMetrics: true,
+      });
 
       await recordAuditEvent(pool, {
         actorUserId: req.auth!.user.id,
@@ -900,6 +927,18 @@ export function createResultsRouter(
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
       });
+
+      if (extractionSave.wasVerified) {
+        await recordAuditEvent(pool, {
+          actorUserId: req.auth!.user.id,
+          targetUserId: existing.studentId,
+          action: 'result.unverified',
+          outcome: 'success',
+          details: { resultId: existing.id, reason: 'extraction_summary_updated' },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+      }
 
       const updated = await getResultDetail(pool, existing.id);
       res.status(200).json({ result: updated, aiExtraction: meta });

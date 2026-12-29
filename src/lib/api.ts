@@ -1,3 +1,5 @@
+import { getActiveViewYear } from './yearContext';
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -12,6 +14,10 @@ export class ApiError extends Error {
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  const viewYear = getActiveViewYear();
+  if (viewYear && !headers.has('X-Fams-View-Year')) {
+    headers.set('X-Fams-View-Year', viewYear);
+  }
   const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
   if (init.body && !isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');

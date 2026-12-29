@@ -187,6 +187,52 @@ describe('Phase 12 Academics Engine', () => {
     assert.ok(csc);
     assert.equal(csc.isResolved, false);
     assert.equal(csc.kind, 'carry_over');
+
+    // Stale manual 'passed' without verified passing attempt must stay unresolved
+    const manualPassedIgnored = buildCrossSemesterAttemptHistory({
+      verifiedAttempts: [
+        {
+          resultId: 'r-fail',
+          academicYear: '2025/2026',
+          semester: 'Second Semester',
+          courseCode: 'EEE202',
+          courseName: 'Signals',
+          creditValue: 3,
+          caMark: 8,
+          examMark: 15,
+          mark: 23,
+          grade: 'F',
+          earnsCredit: false,
+          verifiedAt: '2026-07-01T10:00:00Z',
+        },
+      ],
+      enrolledAttempts: [
+        {
+          id: 'e2',
+          academicYear: '2026/2027',
+          semester: 'First Semester',
+          courseCode: 'EEE201',
+          courseName: 'Circuits',
+          creditValue: 3,
+          enrollmentType: 'resit',
+          originSemesterLabel: '2025/2026 First Semester',
+          caMark: 15,
+          caMaxMark: 30,
+          caUpdatedAt: null,
+          isUpcomingPreview: false,
+        },
+      ],
+      savedResits: {
+        EEE201: { status: 'passed', kind: 'resit', targetSemester: null, note: null },
+        EEE202: { status: 'passed', kind: 'resit', targetSemester: null, note: null },
+      },
+    });
+    const eee201 = manualPassedIgnored.find((g) => g.courseCode === 'EEE201')!;
+    const eee202 = manualPassedIgnored.find((g) => g.courseCode === 'EEE202')!;
+    assert.equal(eee201.isResolved, false);
+    assert.equal(eee201.effectiveStatus, 'registered');
+    assert.equal(eee202.isResolved, false);
+    assert.equal(eee202.effectiveStatus, 'pending');
   });
 
   it('scores local early course risk from CA, enrollment type, quiz misses, and study time', () => {

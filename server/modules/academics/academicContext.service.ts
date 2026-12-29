@@ -590,6 +590,79 @@ export async function getCachedAcademicOutlook(
   };
 }
 
+/**
+ * Strictly read-only variant for GET /ai-outlook:
+ * returns an up-to-date cached DB outlook when present, or builds a local
+ * deterministic outlook in memory without inserting into ai_academic_outlooks
+ * or consuming daily AI usage.
+ */
+export async function readAcademicOutlookReadOnly(
+  pool: pg.Pool,
+  studentId: string,
+  scope: AcademicOutlookScope,
+): Promise<AcademicOutlookDTO> {
+  const mode: 'student' | 'parent' = scope === 'parent_brief' ? 'parent' : 'student';
+  const ctx = await buildAcademicContext(pool, studentId, mode);
+  const fingerprint = computeFingerprint(scope, ctx);
+
+  const cachedRes = await pool.query<{
+    input_fingerprint: string;
+    payload_json: unknown;
+    sources_summary: ContextSourceItem[];
+    used_ai: boolean;
+    provider_name: string | null;
+    provider_type: string | null;
+    model: string | null;
+    used_fallback: boolean;
+    generated_at: Date;
+  }>(
+    `SELECT input_fingerprint, payload_json, sources_summary, used_ai, provider_name,
+            provider_type, model, used_fallback, generated_at
+     FROM ai_academic_outlooks
+     WHERE student_id = $1 AND scope = $2`,
+    [studentId, scope],
+  );
+  const cached = cachedRes.rows[0];
+  if (cached && cached.input_fingerprint === fingerprint) {
+    return {
+      scope,
+      payload: cached.payload_json,
+      sourcesSummary: Array.isArray(cached.sources_summary) ? cached.sources_summary : ctx.sourcesSummary,
+      usedAi: cached.used_ai,
+      cached: true,
+      providerName: cached.provider_name,
+      providerType: cached.provider_type,
+      model: cached.model,
+      usedFallback: cached.used_fallback,
+      generatedAt: cached.generated_at.toISOString(),
+      notice: null,
+    };
+  }
+
+  const payload =
+    scope === 'term_outlook'
+      ? buildLocalOutlookFallback(ctx)
+      : scope === 'sem2_prep' || scope === 'end_of_year_review'
+        ? buildLocalHolidayFallback(scope, ctx)
+        : buildLocalParentBriefFallback(ctx);
+
+  return {
+    scope,
+    payload,
+    sourcesSummary: ctx.sourcesSummary,
+    usedAi: false,
+    cached: false,
+    providerName: null,
+    providerType: null,
+    model: null,
+    usedFallback: false,
+    generatedAt: new Date().toISOString(),
+    notice: cached
+      ? 'Course or study data changed — showing a quick local preview until you refresh AI outlook.'
+      : null,
+  };
+}
+
 export async function getOrGenerateAcademicOutlook(
   pool: pg.Pool,
   aiEnv: AiEnvConfig,

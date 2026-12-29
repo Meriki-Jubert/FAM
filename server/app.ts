@@ -99,7 +99,7 @@ export function createApp(options: CreateAppOptions): express.Express {
     '/api/results',
     createResultsRouter(options.pool, options.storage, requireAuth, aiEnv),
   );
-  app.use('/api/gpa', createGpaRouter(options.pool, requireAuth));
+  app.use('/api/gpa', createGpaRouter(options.pool, requireAuth, options.storage));
   app.use('/api/focus', createFocusRouter(options.pool, requireAuth));
   app.use('/api/planner', createPlannerRouter(options.pool, requireAuth, aiEnv));
   app.use('/api/academics', createAcademicsRouter(options.pool, requireAuth, aiEnv));

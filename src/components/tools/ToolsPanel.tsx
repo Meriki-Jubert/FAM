@@ -98,9 +98,10 @@ function StatusLabel({ status }: { status: ToolApprovalStatus }) {
 
 interface ToolsPanelProps {
   currentUser: User;
+  isPastYearView?: boolean;
 }
 
-export function ToolsPanel({ currentUser }: ToolsPanelProps) {
+export function ToolsPanel({ currentUser, isPastYearView = false }: ToolsPanelProps) {
   const [tools, setTools] = useState<ToolSummaryDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -425,17 +426,19 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setUploadError(null);
-            setUploadOpen(true);
-          }}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
-        >
-          <Upload className="h-4 w-4" aria-hidden="true" />
-          Upload tool
-        </button>
+        {!isPastYearView && (
+          <button
+            type="button"
+            onClick={() => {
+              setUploadError(null);
+              setUploadOpen(true);
+            }}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            Upload tool
+          </button>
+        )}
       </div>
 
       {bannerMessage && (
@@ -889,7 +892,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                     Open active version
                   </button>
 
-                  {(currentUser.role === 'admin' || selectedTool.createdBy === currentUser.id) && (
+                  {!isPastYearView && (currentUser.role === 'admin' || selectedTool.createdBy === currentUser.id) && (
                     <button
                       type="button"
                       onClick={() => setShowVersionForm((prev) => !prev)}
@@ -900,7 +903,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                     </button>
                   )}
 
-                  {(currentUser.role === 'admin' ||
+                  {!isPastYearView && (currentUser.role === 'admin' ||
                     (selectedTool.createdBy === currentUser.id &&
                       selectedTool.approvalStatus !== 'approved')) && (
                     <div className="ml-auto">
@@ -937,7 +940,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                 </div>
 
                 {/* New Version Form */}
-                {showVersionForm && (
+                {!isPastYearView && showVersionForm && (
                   <form
                     onSubmit={(e) => void handleUploadNewVersion(e)}
                     className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/40"
@@ -1043,7 +1046,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                               Preview v{ver.versionNumber}
                             </button>
 
-                            {currentUser.role === 'admin' && !isActive && ver.approvalStatus !== 'approved' && (
+                            {!isPastYearView && currentUser.role === 'admin' && !isActive && ver.approvalStatus !== 'approved' && (
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1055,7 +1058,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                               </button>
                             )}
 
-                            {currentUser.role === 'admin' && !isActive && ver.approvalStatus === 'approved' && (
+                            {!isPastYearView && currentUser.role === 'admin' && !isActive && ver.approvalStatus === 'approved' && (
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1067,7 +1070,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                               </button>
                             )}
 
-                            {currentUser.role === 'admin' && ver.approvalStatus === 'pending' && (
+                            {!isPastYearView && currentUser.role === 'admin' && ver.approvalStatus === 'pending' && (
                               <button
                                 type="button"
                                 disabled={isBusy}
@@ -1083,7 +1086,7 @@ export function ToolsPanel({ currentUser }: ToolsPanelProps) {
                             )}
                           </div>
 
-                          {rejectingVersionId === ver.id && (
+                          {!isPastYearView && rejectingVersionId === ver.id && (
                             <div className="mt-3 flex flex-col gap-2 border-t border-slate-200 pt-3 sm:flex-row dark:border-slate-800">
                               <input
                                 type="text"
