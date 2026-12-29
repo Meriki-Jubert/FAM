@@ -1106,9 +1106,18 @@ export type WrappedCardType =
   | 'longest_session'
   | 'best_streak'
   | 'favourite_time'
+  | 'best_month'
+  | 'study_personality'
   | 'achievements'
   | 'gpa'
+  | 'year_gpa'
+  | 'sem_comparison'
   | 'course_jump'
+  | 'biggest_growth'
+  | 'resit_comebacks'
+  | 'resits_cleared'
+  | 'quiz_topics'
+  | 'self_comparison'
   | 'family_hours'
   | 'recap';
 
@@ -1160,6 +1169,32 @@ export interface WrappedReportDTO {
   unlocked: boolean;
   isPreview: boolean;
   hasAnyData: boolean;
+  cards: WrappedCardDTO[];
+}
+
+export interface YearlyWrappedUnlockStatusDTO {
+  unlocked: boolean;
+  sem1HasDates: boolean;
+  sem2HasDates: boolean;
+  sem1Ended: boolean;
+  sem2Ended: boolean;
+  sem1Verified: boolean;
+  sem2Verified: boolean;
+  sem1EndDate: string | null;
+  sem2EndDate: string | null;
+  reasons: string[];
+}
+
+export interface YearlyWrappedReportDTO {
+  academicYear: string;
+  studentId: string;
+  studentName: string;
+  dateRangeLabel: string | null;
+  timezone: string;
+  unlocked: boolean;
+  isPreview: boolean;
+  hasAnyData: boolean;
+  unlockStatus: YearlyWrappedUnlockStatusDTO;
   cards: WrappedCardDTO[];
 }
 

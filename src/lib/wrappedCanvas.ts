@@ -249,10 +249,19 @@ export async function renderWrappedCardToBlob(
   }
 
   // Dominant Hero Value
+  const useSansHero =
+    card.type === 'intro' ||
+    card.type === 'recap' ||
+    card.type === 'favourite_time' ||
+    card.type === 'study_personality' ||
+    card.type === 'best_month' ||
+    card.type === 'sem_comparison' ||
+    card.type === 'quiz_topics' ||
+    card.type === 'resit_comebacks';
   const heroLen = card.heroValue.length;
-  const heroSize = heroLen > 18 ? 72 : heroLen > 12 ? 92 : heroLen > 8 ? 116 : 148;
+  const heroSize = heroLen > 18 ? 68 : heroLen > 12 ? 88 : heroLen > 8 ? 112 : 144;
   ctx.fillStyle = palette.text;
-  ctx.font = `700 ${heroSize}px ${card.type === 'intro' || card.type === 'recap' || card.type === 'favourite_time' ? fontSans : fontMono}`;
+  ctx.font = `700 ${heroSize}px ${useSansHero ? fontSans : fontMono}`;
   const heroLines = wrapText(ctx, card.heroValue, contentW, 2);
   y += heroSize * 0.65 + 40;
   for (let i = 0; i < heroLines.length; i += 1) {
@@ -399,6 +408,193 @@ export async function downloadWrappedCardImage(
   const link = document.createElement('a');
   link.href = url;
   link.download = `fams-wrapped-${safePeriod}-${safeCard}.png`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Generates a single 1080x1350 shareable summary poster combining top highlights
+ * from a Semester or Yearly Wrapped deck. Pure Canvas, zero CDNs, zero external assets.
+ */
+export async function renderWrappedSummaryToBlob(input: {
+  title: string;
+  periodLabel: string;
+  studentName: string;
+  dateRangeLabel: string;
+  cards: WrappedCardDTO[];
+}): Promise<Blob> {
+  const W = 1080;
+  const H = 1350;
+  const P = 84;
+  const contentW = W - P * 2;
+  const palette = WRAPPED_PALETTES.midnight;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser canvas rendering is not available.');
+  }
+
+  if (document.fonts && typeof document.fonts.ready === 'object') {
+    await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 250))]);
+  }
+
+  const fontSans = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  const fontMono = '"JetBrains Mono", ui-monospace, monospace';
+
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, palette.bgStart);
+  grad.addColorStop(1, '#0F2942');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.strokeStyle = palette.border;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(W - 80, 120, 260, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(110, 231, 183, 0.10)';
+  ctx.beginPath();
+  ctx.arc(110, H - 180, 240, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = '#7DD3FC';
+  ctx.font = `600 24px ${fontSans}`;
+  ctx.fillText(input.title.toUpperCase(), P, 118);
+
+  ctx.fillStyle = palette.text;
+  ctx.font = `700 62px ${fontSans}`;
+  const nameLines = wrapText(ctx, input.studentName, contentW, 2);
+  let y = 200;
+  for (const line of nameLines) {
+    ctx.fillText(line, P, y);
+    y += 72;
+  }
+
+  ctx.fillStyle = palette.muted;
+  ctx.font = `500 28px ${fontSans}`;
+  ctx.fillText(`${input.periodLabel} · ${input.dateRangeLabel}`, P, y + 6);
+  y += 66;
+
+  // Pick up to 6 key highlight cards (excluding intro/recap)
+  const priorityOrder = [
+    'total_hours',
+    'year_gpa',
+    'gpa',
+    'sem_comparison',
+    'best_streak',
+    'study_personality',
+    'best_month',
+    'resit_comebacks',
+    'resits_cleared',
+    'biggest_growth',
+    'course_jump',
+    'quiz_topics',
+    'top_course',
+    'family_hours',
+  ];
+  const byType = new Map<string, WrappedCardDTO>();
+  for (const c of input.cards) {
+    if (c.type !== 'intro' && c.type !== 'recap' && !byType.has(c.type)) {
+      byType.set(c.type, c);
+    }
+  }
+  const picked: WrappedCardDTO[] = [];
+  for (const t of priorityOrder) {
+    const match = byType.get(t);
+    if (match && picked.length < 6) picked.push(match);
+  }
+
+  const gap = 24;
+  const cols = 2;
+  const boxW = (contentW - gap) / cols;
+  const boxH = 212;
+  for (let i = 0; i < picked.length; i += 1) {
+    const c = picked[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const bx = P + col * (boxW + gap);
+    const by = y + row * (boxH + gap);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 24);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 24);
+    ctx.stroke();
+
+    const pAccent = WRAPPED_PALETTES[c.theme]?.accent ?? '#7DD3FC';
+    ctx.fillStyle = pAccent;
+    ctx.font = `600 22px ${fontSans}`;
+    ctx.fillText(wrapText(ctx, c.kicker, boxW - 56, 1)[0] ?? c.kicker, bx + 28, by + 48);
+
+    const val = c.heroUnit ? `${c.heroValue} ${c.heroUnit}` : c.heroValue;
+    const valSize = val.length > 16 ? 34 : val.length > 10 ? 44 : 54;
+    const valFont =
+      c.type === 'study_personality' || c.type === 'best_month' || c.type === 'sem_comparison'
+        ? fontSans
+        : fontMono;
+    ctx.fillStyle = palette.text;
+    ctx.font = `700 ${valSize}px ${valFont}`;
+    const vLines = wrapText(ctx, val, boxW - 56, 2);
+    let vy = by + 114;
+    for (const vl of vLines) {
+      ctx.fillText(vl, bx + 28, vy);
+      vy += valSize + 8;
+    }
+
+    ctx.fillStyle = palette.muted;
+    ctx.font = `500 20px ${fontSans}`;
+    ctx.fillText(wrapText(ctx, c.title, boxW - 56, 1)[0] ?? c.title, bx + 28, by + boxH - 28);
+  }
+
+  ctx.strokeStyle = palette.border;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(P, H - 122);
+  ctx.lineTo(W - P, H - 122);
+  ctx.stroke();
+
+  ctx.fillStyle = palette.text;
+  ctx.font = `700 26px ${fontSans}`;
+  ctx.fillText('FAMS', P, H - 72);
+
+  ctx.fillStyle = palette.muted;
+  ctx.font = `500 24px ${fontSans}`;
+  ctx.fillText(`${input.title} · Africa/Douala`, P + 100, H - 72);
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Could not export summary image.'));
+      },
+      'image/png',
+    );
+  });
+}
+
+export async function downloadWrappedSummaryImage(input: {
+  title: string;
+  periodLabel: string;
+  studentName: string;
+  dateRangeLabel: string;
+  cards: WrappedCardDTO[];
+}): Promise<void> {
+  const blob = await renderWrappedSummaryToBlob(input);
+  const url = URL.createObjectURL(blob);
+  const safePeriod =
+    input.periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'summary';
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `fams-wrapped-${safePeriod}-summary.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

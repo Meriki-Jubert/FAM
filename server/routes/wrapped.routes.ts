@@ -20,6 +20,7 @@ import {
   deleteWrappedPeriod,
   getWrappedPeriodById,
   getWrappedReportForPeriod,
+  getYearlyWrappedReport,
   listWrappedAvailableAcademicYears,
   listWrappedPeriodsForStudent,
   updateWrappedPeriod,
@@ -205,6 +206,122 @@ export function createWrappedRouter(
       selectedStudentId: targetStudentId,
       availableAcademicYears: viewYearFilter ? [viewYearFilter] : availableAcademicYears,
       periods,
+      report,
+    });
+  }));
+
+  // GET /api/wrapped/yearly?studentId=<uuid>&academicYear=<year>&preview=1
+  router.get('/yearly', asyncHandler(async (req, res) => {
+    const viewer = req.auth!.user;
+    const rawStudentId =
+      typeof req.query.studentId === 'string' && req.query.studentId !== 'all'
+        ? req.query.studentId
+        : undefined;
+    const wantsPreview = req.query.preview === '1' || req.query.preview === 'true';
+
+    let targetStudentId: string | null = null;
+    let students: Awaited<ReturnType<typeof listStudentsForViewer>> = [];
+
+    if (viewer.role === 'student') {
+      if (rawStudentId && rawStudentId !== viewer.id) {
+        await recordAuditEvent(pool, {
+          actorUserId: viewer.id,
+          targetUserId: rawStudentId,
+          action: 'authz.denied',
+          outcome: 'denied',
+          details: { path: req.originalUrl, reason: 'student_other_yearly_wrapped_read' },
+          ipAddress: getClientIp(req),
+          userAgent: getUserAgent(req),
+        });
+        res.status(403).json({
+          error: 'You can only view your own Yearly Wrapped.',
+          code: 'FORBIDDEN',
+        });
+        return;
+      }
+      targetStudentId = viewer.id;
+    } else {
+      students = await listStudentsForViewer(pool, viewer);
+      if (rawStudentId) {
+        const idCheck = uuidSchema.safeParse(rawStudentId);
+        if (!idCheck.success) {
+          res.status(400).json({ error: 'Invalid studentId.', code: 'VALIDATION_ERROR' });
+          return;
+        }
+        const allowed = await canViewerAccessStudent(pool, viewer, idCheck.data);
+        if (!allowed) {
+          await recordAuditEvent(pool, {
+            actorUserId: viewer.id,
+            targetUserId: idCheck.data,
+            action: 'authz.denied',
+            outcome: 'denied',
+            details: { path: req.originalUrl, reason: 'unauthorized_yearly_wrapped_read' },
+            ipAddress: getClientIp(req),
+            userAgent: getUserAgent(req),
+          });
+          res.status(403).json({
+            error: 'You do not have permission to view this student\'s Yearly Wrapped.',
+            code: 'FORBIDDEN',
+          });
+          return;
+        }
+        targetStudentId = idCheck.data;
+      } else {
+        targetStudentId = students[0]?.id ?? null;
+      }
+    }
+
+    if (!targetStudentId) {
+      res.status(200).json({
+        role: viewer.role,
+        timezone: FOCUS_TIMEZONE,
+        students,
+        selectedStudentId: null,
+        availableAcademicYears: [],
+        report: null,
+      });
+      return;
+    }
+
+    const allPeriods = await listWrappedPeriodsForStudent(pool, targetStudentId);
+    const availableAcademicYears = await listWrappedAvailableAcademicYears(
+      pool,
+      targetStudentId,
+      allPeriods,
+    );
+
+    const viewYearFilter = normalizeSelectableYear(extractRequestedViewYear(req));
+    const rawAcademicYear =
+      viewYearFilter ??
+      (typeof req.query.academicYear === 'string' && req.query.academicYear.trim()
+        ? normalizeAcademicYearKey(req.query.academicYear)
+        : null) ??
+      availableAcademicYears[0] ??
+      null;
+
+    if (!rawAcademicYear) {
+      res.status(200).json({
+        role: viewer.role,
+        timezone: FOCUS_TIMEZONE,
+        students,
+        selectedStudentId: targetStudentId,
+        availableAcademicYears,
+        report: null,
+      });
+      return;
+    }
+
+    const allowEarlyPreview = viewer.role === 'admin' && wantsPreview;
+    const report = await getYearlyWrappedReport(pool, targetStudentId, rawAcademicYear, {
+      allowEarlyPreview,
+    });
+
+    res.status(200).json({
+      role: viewer.role,
+      timezone: FOCUS_TIMEZONE,
+      students,
+      selectedStudentId: targetStudentId,
+      availableAcademicYears: viewYearFilter ? [viewYearFilter] : availableAcademicYears,
       report,
     });
   }));

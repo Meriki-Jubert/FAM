@@ -118,6 +118,7 @@ export default function App() {
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [wrappedInitialMode, setWrappedInitialMode] = useState<'semester' | 'yearly'>('semester');
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
@@ -240,6 +241,7 @@ export default function App() {
     const isPast = Boolean(nextYear && currentAcademicYear && nextYear !== currentAcademicYear);
     setActiveViewYear(isPast ? nextYear : null);
     setSelectedViewYear(nextYear);
+    setWrappedInitialMode('semester');
     if (isPast && LIVE_TABS_HIDDEN_IN_PAST_YEAR.has(activeTab)) {
       setActiveTab('home');
     }
@@ -528,14 +530,27 @@ export default function App() {
                     Showing archived academics, grades, GPA, League, and Wrapped up to this academic year.
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleSelectViewYear(currentAcademicYear)}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-100 dark:hover:bg-slate-800"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Back to current year
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWrappedInitialMode('yearly');
+                      setActiveTab('wrapped');
+                    }}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-100 dark:hover:bg-slate-800"
+                  >
+                    <BookOpenCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    Yearly Wrapped
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectViewYear(currentAcademicYear)}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-amber-400 bg-white px-3 text-xs font-semibold text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-100 dark:hover:bg-slate-800"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Back to current year
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -983,10 +998,11 @@ export default function App() {
 
             {activeTab === 'wrapped' && (
               <WrappedPanel
-                key={`wrapped-${effectiveViewYear || 'current'}`}
+                key={`wrapped-${effectiveViewYear || 'current'}-${wrappedInitialMode}`}
                 currentUser={user}
                 isPastYearView={isPastYearView}
                 viewYear={effectiveViewYear}
+                initialMode={wrappedInitialMode}
                 onOpenAcademics={() => setActiveTab('academics')}
               />
             )}
