@@ -116,6 +116,7 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+          node scripts/android-network-config.mjs
 
       - name: Check signing configuration
         id: signing

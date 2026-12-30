@@ -1494,13 +1494,13 @@ if (!testDatabaseUrl) {
       const resetMissingPwd = await api('/api/admin/reset-system', {
         method: 'POST',
         cookie: adminCookie,
-        body: { confirmPhrase: 'RESET' },
+        body: { confirmText: 'RESET' },
       });
       assert.equal(resetMissingPwd.status, 400);
       const resetWrongPwd = await api('/api/admin/reset-system', {
         method: 'POST',
         cookie: adminCookie,
-        body: { confirmPhrase: 'RESET', currentPassword: 'WrongPassword!123' },
+        body: { confirmText: 'RESET', currentPassword: 'WrongPassword!123' },
       });
       assert.equal(resetWrongPwd.status, 401);
 

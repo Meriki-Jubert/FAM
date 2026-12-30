@@ -1,0 +1,64 @@
+diff --git a/.github/workflows/android-build.yml b/.github/workflows/android-build.yml
+index 8922aa1..74bf591 100644
+--- a/.github/workflows/android-build.yml
++++ b/.github/workflows/android-build.yml
+@@ -116,6 +116,7 @@ jobs:
+             npx cap add android
+           fi
+           npx cap sync android
++          node scripts/android-network-config.mjs
+ 
+       - name: Check signing configuration
+         id: signing
+diff --git a/scripts/android-network-config.mjs b/scripts/android-network-config.mjs
+new file mode 100644
+index 0000000..596e22a
+--- /dev/null
++++ b/scripts/android-network-config.mjs
+@@ -0,0 +1,26 @@
++// The android/ folder is generated in CI, so trust settings are added after `cap sync`.
++import fs from 'node:fs';
++
++const res = 'android/app/src/main/res/xml';
++const manifest = 'android/app/src/main/AndroidManifest.xml';
++fs.mkdirSync(res, { recursive: true });
++fs.writeFileSync(
++  `${res}/network_security_config.xml`,
++  `<?xml version="1.0" encoding="utf-8"?>
++<network-security-config>
++    <base-config cleartextTrafficPermitted="false">
++        <trust-anchors>
++            <certificates src="system" />
++            <certificates src="user" />
++        </trust-anchors>
++    </base-config>
++</network-security-config>
++`,
++);
++let xml = fs.readFileSync(manifest, 'utf8');
++if (!xml.includes('android:networkSecurityConfig')) {
++  xml = xml.replace('<application', '<application\n        android:networkSecurityConfig="@xml/network_security_config"');
++}
++if (!xml.includes('android:networkSecurityConfig')) throw new Error('Could not patch AndroidManifest.xml');
++fs.writeFileSync(manifest, xml);
++console.log('Android now trusts user-installed certificates (FAMS home CA).');
+diff --git a/tests/permissions.integration.test.ts b/tests/permissions.integration.test.ts
+index 19c3d14..3e73733 100644
+--- a/tests/permissions.integration.test.ts
++++ b/tests/permissions.integration.test.ts
+@@ -1494,13 +1494,13 @@ if (!testDatabaseUrl) {
+       const resetMissingPwd = await api('/api/admin/reset-system', {
+         method: 'POST',
+         cookie: adminCookie,
+-        body: { confirmPhrase: 'RESET' },
++        body: { confirmText: 'RESET' },
+       });
+       assert.equal(resetMissingPwd.status, 400);
+       const resetWrongPwd = await api('/api/admin/reset-system', {
+         method: 'POST',
+         cookie: adminCookie,
+-        body: { confirmPhrase: 'RESET', currentPassword: 'WrongPassword!123' },
++        body: { confirmText: 'RESET', currentPassword: 'WrongPassword!123' },
+       });
+       assert.equal(resetWrongPwd.status, 401);
+ 
