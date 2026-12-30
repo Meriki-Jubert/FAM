@@ -986,6 +986,8 @@ export interface PlannerCheckinDTO {
   returnTime: string | null;
   energy: PlannerEnergyLevel;
   heavyDay: boolean;
+  returnTimeSource?: 'manual' | 'auto';
+  autoDetectedAt?: string | null;
   updatedAt: string | null;
 }
 

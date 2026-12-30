@@ -7,6 +7,7 @@ import { ensureInitialAdmin } from './db/seed.js';
 import { purgeExpiredSessions } from './modules/auth/session.js';
 import { reconcileRunningSessions } from './modules/focus/focus.service.js';
 import { finalizePastWeeklyChampions } from './modules/league/league.service.js';
+import { sweepAppNotifications } from './modules/notifications/appNotifications.service.js';
 import { sweepCompletedWeeklyTargetNotifications } from './modules/notifications/notifications.service.js';
 import { createStorageHandle, ensureStorageWritable } from './modules/results/storage.js';
 import { syncAllP12RecordsOnce } from './modules/results/results.service.js';
@@ -73,6 +74,22 @@ async function main(): Promise<void> {
   }, 60 * 60 * 1000);
   leagueSweepTimer.unref();
 
+  await sweepAppNotifications(pool, {
+    backupDir: config.backupDir,
+    storageDir: config.storageDir,
+  }).catch((err) => {
+    console.error('Initial app notification sweep error:', err instanceof Error ? err.message : String(err));
+  });
+  const appNotifSweepTimer = setInterval(() => {
+    sweepAppNotifications(pool, {
+      backupDir: config.backupDir,
+      storageDir: config.storageDir,
+    }).catch((err) => {
+      console.error('App notification sweep error:', err instanceof Error ? err.message : String(err));
+    });
+  }, 15 * 60 * 1000);
+  appNotifSweepTimer.unref();
+
   const app = createApp({
     pool,
     storage,
@@ -104,6 +121,7 @@ async function main(): Promise<void> {
     clearInterval(cleanupTimer);
     clearInterval(focusSweepTimer);
     clearInterval(leagueSweepTimer);
+    clearInterval(appNotifSweepTimer);
     server.close(() => {
       pool
         .end()

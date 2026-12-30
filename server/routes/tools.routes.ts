@@ -18,6 +18,7 @@ import {
 } from '../middleware/readOnlyYear.js';
 import { checkStudentViewYearState } from '../modules/academics/academicYearScope.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
+import { notifyAppToolPendingApproval } from '../modules/notifications/appNotifications.service.js';
 import type { StorageHandle } from '../modules/results/storage.js';
 import {
   TOOL_CATEGORIES,
@@ -233,6 +234,13 @@ export function createToolsRouter(
         });
 
         const detail = await getToolDetail(pool, created.toolId, req.auth!.user);
+        if (detail && detail.approvalStatus === 'pending') {
+          void notifyAppToolPendingApproval(pool, {
+            toolId: detail.id,
+            toolName: detail.name,
+            versionNumber: 1,
+          }).catch(() => undefined);
+        }
         res.status(201).json({ tool: detail });
       } catch (err) {
         await deleteToolFilesFromStorage(storage, [saved.storageDirName]);
@@ -352,6 +360,13 @@ export function createToolsRouter(
         });
 
         const updated = await getToolDetail(pool, existing.id, actor);
+        if (actor.role !== 'admin') {
+          void notifyAppToolPendingApproval(pool, {
+            toolId: existing.id,
+            toolName: existing.name,
+            versionNumber: added.versionNumber,
+          }).catch(() => undefined);
+        }
         res.status(201).json({ tool: updated, versionId: added.versionId, versionNumber: added.versionNumber });
       } catch (err) {
         await deleteToolFilesFromStorage(storage, [saved.storageDirName]);

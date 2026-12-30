@@ -119,6 +119,7 @@ jobs:
           fi
           npx cap sync android
           node scripts/android-network-config.mjs
+          node scripts/android-notifications-config.mjs
 
       - name: Check signing configuration
         id: signing

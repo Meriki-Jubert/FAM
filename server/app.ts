@@ -8,6 +8,7 @@ import { LoginRateLimiter } from './modules/auth/rateLimit.js';
 import { createAcademicsRouter } from './routes/academics.routes.js';
 import { createAdminRouter } from './routes/admin.routes.js';
 import { createAiRouter } from './routes/ai.routes.js';
+import { createAppNotificationsRouter } from './routes/appNotifications.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createDashboardRouter } from './routes/dashboard.routes.js';
 import { createFocusRouter } from './routes/focus.routes.js';
@@ -93,13 +94,14 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
 
-  app.use('/api/app/releases', createReleasesRouter(options.pool, options.storage.baseDir, requireAuth));
-  app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
-  app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
   const aiEnv = {
     geminiApiKey: options.geminiApiKey,
     aiSecretKey: options.aiSecretKey,
   };
+  app.use('/api/app/releases', createReleasesRouter(options.pool, options.storage.baseDir, requireAuth));
+  app.use('/api/app/notifications', createAppNotificationsRouter(options.pool, requireAuth, aiEnv));
+  app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
+  app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
   app.use(
     '/api/results',
     createResultsRouter(options.pool, options.storage, requireAuth, aiEnv),

@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import {
+  consumePendingNotificationStudentId,
+  syncNativeTimerNotification,
+} from '../../lib/androidNotifications';
 import { formatDurationHms, formatDurationShort, formatTimestamp } from '../../lib/format';
 import { setCachedEntry } from '../../lib/offlineStore';
 import {
@@ -121,7 +125,9 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
         setData(res.data);
         setCachedNoticeAt(fromCache ? updatedAt : null);
         if (!isStudent && !sid && res.students.length > 0) {
-          setSelectedStudentId(res.students[0].id);
+          const pendingId = consumePendingNotificationStudentId();
+          const validPending = pendingId && res.students.some((s) => s.id === pendingId);
+          setSelectedStudentId(validPending ? pendingId : res.students[0].id);
         }
         if (res.data) {
           const offset = new Date(res.data.serverNow).getTime() - Date.now();
@@ -205,6 +211,22 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
   }, [isStudent, data?.activeSession?.status, loadFocus]);
 
   const activeSession = data?.activeSession ?? null;
+
+  // Keep Android ongoing timer notification synced while studying/paused (no-op on web)
+  useEffect(() => {
+    if (!isStudent) return;
+    if (!activeSession || (activeSession.status !== 'running' && activeSession.status !== 'paused')) {
+      void syncNativeTimerNotification(null);
+      return;
+    }
+    void syncNativeTimerNotification({
+      sessionId: activeSession.id,
+      courseCode: activeSession.courseCode,
+      courseName: activeSession.courseName,
+      status: activeSession.status,
+      elapsedSeconds: activeSession.liveElapsedSeconds ?? activeSession.accumulatedSeconds,
+    });
+  }, [isStudent, activeSession?.id, activeSession?.status, activeSession?.courseCode, activeSession?.accumulatedSeconds]);
 
   // Automatically ask server to reconcile when crossing check-in prompt, deadline, or 3h cap
   useEffect(() => {

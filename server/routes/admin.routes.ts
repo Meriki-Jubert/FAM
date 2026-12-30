@@ -17,6 +17,7 @@ import {
   recordAuditEvent,
   type AuditOutcome,
 } from '../modules/audit/audit.service.js';
+import { notifyAppBackupFailed } from '../modules/notifications/appNotifications.service.js';
 import {
   createAiProvider,
   deleteAiProvider,
@@ -298,6 +299,10 @@ export function createAdminRouter(
         storageFileCount: result.storageFileCount,
       });
     } catch (err) {
+      void notifyAppBackupFailed(
+        pool,
+        err instanceof Error ? err.message : 'Backup creation failed',
+      ).catch(() => undefined);
       if (handleBackupError(res, err)) return;
       throw err;
     }
