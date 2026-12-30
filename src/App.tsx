@@ -66,6 +66,12 @@ import {
 } from './lib/androidNotifications';
 import { formatRoleLabel } from './lib/format';
 import {
+  startLiveEvents,
+  stopLiveEvents,
+  subscribeLiveEvent,
+  subscribeLiveReconnect,
+} from './lib/liveEvents';
+import {
   cachedApiGet,
   initOfflineNetworkListeners,
   setOfflineActiveUser,
@@ -314,6 +320,7 @@ export default function App() {
   useEffect(() => {
     if (user && !user.mustChangePassword) {
       setOfflineActiveUser(user.id);
+      startLiveEvents(user.id);
       void loadDashboard();
       void loadSelectableYears();
       if (nativeMode) {
@@ -323,13 +330,42 @@ export default function App() {
           void syncNativeStudyAlarmsFromServer();
         }
       }
+      const unsubDash = subscribeLiveEvent('dashboard:updated', () => {
+        void loadDashboard();
+      });
+      const unsubFocus = subscribeLiveEvent('focus:updated', () => {
+        void loadDashboard();
+      });
+      const unsubResults = subscribeLiveEvent('results:updated', () => {
+        void loadDashboard();
+      });
+      const unsubAppNotif = subscribeLiveEvent('app_notification:created', () => {
+        if (nativeMode) {
+          void triggerNativeNotificationSync();
+        }
+      });
+      const unsubReconnect = subscribeLiveReconnect(() => {
+        void loadDashboard();
+        if (nativeMode) {
+          void triggerNativeNotificationSync();
+        }
+      });
+      return () => {
+        unsubDash();
+        unsubFocus();
+        unsubResults();
+        unsubAppNotif();
+        unsubReconnect();
+      };
     } else {
+      stopLiveEvents();
       setDashboardData(null);
       setActiveViewYear(null);
       setSelectedViewYear('');
       if (!user) {
         setOfflineActiveUser(null);
       }
+      return undefined;
     }
   }, [user, nativeMode, loadDashboard, loadSelectableYears]);
 
@@ -410,6 +446,7 @@ export default function App() {
 
   const handleLogout = async () => {
     const previousUserId = user?.id ?? null;
+    stopLiveEvents();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {

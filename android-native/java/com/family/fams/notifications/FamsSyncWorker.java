@@ -81,21 +81,31 @@ public class FamsSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
-        Context context = getApplicationContext();
-        String expectedUserId = PrefsStore.getUserId(context);
-        String serverUrl = PrefsStore.getServerUrl(context);
-        String token = PrefsStore.getMobileToken(context);
+        syncNow(getApplicationContext());
+        return Result.success();
+    }
+
+    /**
+     * Synchronized immediate feed sync shared by WorkManager and Instant Mode SSE service.
+     * Prevents overlapping fetches from racing on seen-event state.
+     */
+    public static synchronized void syncNow(Context context) {
+        if (context == null) return;
+        Context appContext = context.getApplicationContext();
+        String expectedUserId = PrefsStore.getUserId(appContext);
+        String serverUrl = PrefsStore.getServerUrl(appContext);
+        String token = PrefsStore.getMobileToken(appContext);
 
         if (expectedUserId.isEmpty() || serverUrl.isEmpty() || token.isEmpty()) {
-            return Result.success();
+            return;
         }
         if (!serverUrl.toLowerCase().startsWith("https://")) {
-            return Result.success();
+            return;
         }
 
-        NotificationChannels.ensureAll(context);
-        if (PrefsStore.isStudentRole(context)) {
-            FamsHomeCheckWorker.submitPendingAutoReturn(context);
+        NotificationChannels.ensureAll(appContext);
+        if (PrefsStore.isStudentRole(appContext)) {
+            FamsHomeCheckWorker.submitPendingAutoReturn(appContext);
         }
         HttpURLConnection conn = null;
         try {
@@ -111,34 +121,34 @@ public class FamsSyncWorker extends Worker {
             int code = conn.getResponseCode();
             if (code == 401 || code == 403) {
                 // Token expired or revoked — stop posting until user signs in again
-                return Result.success();
+                return;
             }
             if (code < 200 || code >= 300) {
                 // Server unreachable or temporary error — stay silent
-                return Result.success();
+                return;
             }
 
             String body = readStream(conn.getInputStream());
             JSONObject root = new JSONObject(body);
 
             // Safety check: confirm logout/user switch didn't happen while fetching
-            if (!expectedUserId.equals(PrefsStore.getUserId(context))) {
-                return Result.success();
+            if (!expectedUserId.equals(PrefsStore.getUserId(appContext))) {
+                return;
             }
 
             String serverNow = root.optString("serverNow", "");
             if (!serverNow.isEmpty()) {
-                PrefsStore.setLastSyncAt(context, serverNow);
+                PrefsStore.setLastSyncAt(appContext, serverNow);
             }
 
             JSONObject prefs = root.optJSONObject("preferences");
             if (prefs != null) {
-                PrefsStore.setPreferencesJson(context, prefs.toString());
+                PrefsStore.setPreferencesJson(appContext, prefs.toString());
             }
 
             JSONObject plan = root.optJSONObject("deliveryPlan");
             if (plan == null) {
-                return Result.success();
+                return;
             }
 
             JSONArray pushGroups = plan.optJSONArray("pushGroups");
@@ -248,8 +258,6 @@ public class FamsSyncWorker extends Worker {
                 conn.disconnect();
             }
         }
-
-        return Result.success();
     }
 
     private static void postAck(String serverUrl, String token, JSONArray deliveredIds, int nonAlarmPushed) {

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { getDoualaWeekBounds } from '../focus/doualaTime.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
 import { getWeekEndKeyForStartKey, getWeekStartKeyForUtcMs } from '../league/leagueEngine.js';
+import { emitLiveEventToUsers } from '../realtime/liveEvents.js';
 import { listParentsForStudent } from '../users/users.service.js';
 import {
   buildCommentNotification,
@@ -79,7 +80,18 @@ export async function createNotificationIfAbsent(
       draft.relatedResultId,
     ],
   );
-  return (res.rowCount ?? 0) > 0;
+  const inserted = (res.rowCount ?? 0) > 0;
+  if (inserted) {
+    emitLiveEventToUsers([recipientUserId], {
+      type: 'notification:created',
+      payload: {
+        eventType: draft.eventType,
+        relatedStudentId: draft.relatedStudentId,
+        relatedResultId: draft.relatedResultId,
+      },
+    });
+  }
+  return inserted;
 }
 
 async function notifyRecipients(

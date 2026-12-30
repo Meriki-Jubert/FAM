@@ -9,6 +9,7 @@ import {
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
 import { consumePendingNotificationStudentId } from '../../lib/androidNotifications';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../../lib/liveEvents';
 import { cachedApiGet } from '../../lib/offlineSync';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
 import type {
@@ -133,6 +134,16 @@ export function ResultsPanel({
 
   useEffect(() => {
     void loadData();
+    const unsubResults = subscribeLiveEvent('results:updated', () => {
+      void loadData();
+    });
+    const unsubReconnect = subscribeLiveReconnect(() => {
+      void loadData();
+    });
+    return () => {
+      unsubResults();
+      unsubReconnect();
+    };
   }, [loadData]);
 
   // Distinct year/semester filter options built from currently fetched records

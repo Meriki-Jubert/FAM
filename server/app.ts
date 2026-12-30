@@ -24,6 +24,7 @@ import { createStudentsRouter } from './routes/students.routes.js';
 import { createToolsRouter } from './routes/tools.routes.js';
 import { createToolSandboxRouter } from './routes/toolSandbox.routes.js';
 import { createWrappedRouter } from './routes/wrapped.routes.js';
+import { createLiveEventsRouter } from './modules/realtime/liveEvents.js';
 import type { StorageHandle } from './modules/results/storage.js';
 
 export interface CreateAppOptions {
@@ -100,6 +101,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   };
   app.use('/api/app/releases', createReleasesRouter(options.pool, options.storage.baseDir, requireAuth));
   app.use('/api/app/notifications', createAppNotificationsRouter(options.pool, requireAuth, aiEnv));
+  app.use('/api/live', createLiveEventsRouter(requireAuth));
   app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
   app.use(

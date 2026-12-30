@@ -4,6 +4,7 @@ import path from 'node:path';
 import type pg from 'pg';
 import { getDoualaWeekBounds } from '../focus/doualaTime.js';
 import { getStudentGpaReport } from '../gpa/gpa.service.js';
+import { emitLiveEventToUsers } from '../realtime/liveEvents.js';
 import { listParentsForStudent } from '../users/users.service.js';
 import {
   DEFAULT_APP_NOTIFICATION_PREFERENCES,
@@ -156,6 +157,16 @@ export async function createAppNotificationIfAbsent(
   const insertedId = res.rows[0]?.id ?? null;
   if (insertedId) {
     emitUserNotificationHint(recipientUserId);
+    emitLiveEventToUsers([recipientUserId], {
+      type: 'app_notification:created',
+      payload: {
+        id: insertedId,
+        eventType: draft.eventType,
+        channel: draft.channel,
+        relatedStudentId: draft.relatedStudentId,
+        relatedResultId: draft.relatedResultId,
+      },
+    });
   }
   return insertedId;
 }

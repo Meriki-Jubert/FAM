@@ -15,6 +15,8 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Optional "Instant mode" foreground service (OFF by default).
@@ -26,6 +28,7 @@ public class FamsInstantService extends Service {
     private static final int NOTIFICATION_ID = 41002;
     private volatile boolean running = false;
     private Thread workerThread;
+    private ExecutorService syncExecutor;
     private volatile HttpURLConnection activeConnection;
 
     public static void start(Context context) {
@@ -90,6 +93,7 @@ public class FamsInstantService extends Service {
 
         if (!running) {
             running = true;
+            syncExecutor = Executors.newSingleThreadExecutor();
             workerThread = new Thread(this::runStreamLoop, "fams-instant-sse");
             workerThread.setDaemon(true);
             workerThread.start();
@@ -127,8 +131,16 @@ public class FamsInstantService extends Service {
                     try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                         String line;
                         while (running && (line = reader.readLine()) != null) {
-                            if (line.startsWith("event: notify")) {
-                                FamsSyncWorker.enqueueOneShot(this);
+                            if (line.startsWith("event:")) {
+                                String eventName = line.substring(6).trim();
+                                if ("notify".equals(eventName) || "ready".equals(eventName)) {
+                                    ExecutorService exec = syncExecutor;
+                                    if (exec != null && !exec.isShutdown()) {
+                                        exec.execute(() -> FamsSyncWorker.syncNow(FamsInstantService.this));
+                                    } else {
+                                        FamsSyncWorker.enqueueOneShot(this);
+                                    }
+                                }
                             }
                         }
                     }
@@ -162,6 +174,10 @@ public class FamsInstantService extends Service {
         }
         if (workerThread != null) {
             workerThread.interrupt();
+        }
+        if (syncExecutor != null) {
+            syncExecutor.shutdownNow();
+            syncExecutor = null;
         }
         super.onDestroy();
     }

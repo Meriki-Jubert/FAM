@@ -31,6 +31,7 @@ import {
   type NotificationTargetTab,
 } from '../lib/androidNotifications';
 import { formatTimestamp } from '../lib/format';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../lib/liveEvents';
 import { isNativeAndroid } from '../lib/platform';
 import type { User } from '../types';
 
@@ -100,6 +101,16 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
   useEffect(() => {
     if (!isNativeAndroid()) return;
     void loadAll();
+    const unsubNotif = subscribeLiveEvent('app_notification:created', () => {
+      void loadAll();
+    });
+    const unsubReconnect = subscribeLiveReconnect(() => {
+      void loadAll();
+    });
+    return () => {
+      unsubNotif();
+      unsubReconnect();
+    };
   }, [loadAll]);
 
   if (!isNativeAndroid()) {

@@ -25,6 +25,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEv
 import { ApiError, apiRequest } from '../../lib/api';
 import { syncNativeStudyAlarmsFromServer } from '../../lib/androidNotifications';
 import { formatTimestamp } from '../../lib/format';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../../lib/liveEvents';
 import { setCachedEntry } from '../../lib/offlineStore';
 import { isNativeAndroid } from '../../lib/platform';
 import {
@@ -280,7 +281,17 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
     const unsubscribeSync = onOfflineSyncCompleted(() => {
       void loadPlanner();
     });
-    return () => unsubscribeSync();
+    const unsubscribeLive = subscribeLiveEvent('planner:updated', () => {
+      void loadPlanner();
+    });
+    const unsubscribeReconnect = subscribeLiveReconnect(() => {
+      void loadPlanner();
+    });
+    return () => {
+      unsubscribeSync();
+      unsubscribeLive();
+      unsubscribeReconnect();
+    };
   }, [loadPlanner]);
 
   // Keep Android study alarms synced with today's and tomorrow's plan (no-op on web)
