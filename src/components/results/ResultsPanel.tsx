@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { cachedApiGet } from '../../lib/offlineSync';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
 import type {
   AcademicResultDetail,
@@ -78,22 +79,24 @@ export function ResultsPanel({
       const query = params.toString();
 
       const requests: Array<Promise<unknown>> = [
-        apiRequest<{ results: AcademicResultSummary[] }>(
+        cachedApiGet<{ results: AcademicResultSummary[] }>(
           query ? `/api/results?${query}` : '/api/results',
-        ),
+        ).then((r) => r.data),
       ];
       if (currentUser.role !== 'student') {
-        requests.push(apiRequest<{ students: StudentSummary[] }>('/api/students'));
+        requests.push(cachedApiGet<{ students: StudentSummary[] }>('/api/students').then((r) => r.data));
       } else {
-        requests.push(apiRequest<{ scale: GradingScale | null }>('/api/results/my-scale'));
+        requests.push(cachedApiGet<{ scale: GradingScale | null }>('/api/results/my-scale').then((r) => r.data));
         requests.push(
-          apiRequest<{
+          cachedApiGet<{
             profile: {
               institution: string | null;
               academicYear: string | null;
               semester: string | null;
             };
-          }>(`/api/academics/students/${currentUser.id}/profile`).catch(() => null),
+          }>(`/api/academics/students/${currentUser.id}/profile`)
+            .then((r) => r.data)
+            .catch(() => null),
         );
       }
 

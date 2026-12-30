@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Lock, ShieldCheck, AlertCircle, ServerOff } from 'lucide-react';
+import { Eye, EyeOff, Lock, ShieldCheck, AlertCircle, ServerOff, Server } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { ApiError } from '../lib/api';
 import type { ThemeMode } from '../types';
@@ -11,6 +11,8 @@ interface LoginViewProps {
   backendNotice: string | null;
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
+  serverUrl?: string | null;
+  onChangeServer?: () => void;
 }
 
 export function LoginView({
@@ -19,6 +21,8 @@ export function LoginView({
   backendNotice,
   themeMode,
   onThemeChange,
+  serverUrl,
+  onChangeServer,
 }: LoginViewProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -202,6 +206,22 @@ export function LoginView({
               <p className="mt-5 text-center text-xs text-slate-500 dark:text-slate-400">
                 Forgot your password? Ask the family administrator to issue a temporary reset password.
               </p>
+
+              {onChangeServer && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                    <Server className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate font-mono">{serverUrl || 'Not configured'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onChangeServer}
+                    className="shrink-0 font-semibold text-[#0F2942] hover:underline dark:text-blue-400"
+                  >
+                    Change server
+                  </button>
+                </div>
+              )}
             </div>
           </section>
         </div>

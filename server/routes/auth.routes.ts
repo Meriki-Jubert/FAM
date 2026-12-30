@@ -22,6 +22,7 @@ import {
 const loginSchema = z.object({
   username: z.string().trim().min(1, 'Username is required.').max(64),
   password: z.string().min(1, 'Password is required.').max(200),
+  clientType: z.enum(['web', 'capacitor']).optional(),
 });
 
 const changePasswordSchema = z.object({
@@ -134,14 +135,25 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       userAgent,
     });
     await markUserLoggedIn(pool, found.user.id);
-    setSessionCookie(res, cookieName, session.token, sessionTtlHours);
+    const clientHeader = req.headers['x-fams-client'];
+    const isCapacitorClient =
+      parsed.data.clientType === 'capacitor' ||
+      (typeof clientHeader === 'string' && clientHeader.trim().toLowerCase() === 'capacitor');
+
+    if (!isCapacitorClient) {
+      setSessionCookie(res, cookieName, session.token, sessionTtlHours);
+    }
 
     await recordAuditEvent(pool, {
       actorUserId: found.user.id,
       targetUserId: found.user.id,
       action: 'auth.login_success',
       outcome: 'success',
-      details: { username, mustChangePassword: found.user.mustChangePassword },
+      details: {
+        username,
+        mustChangePassword: found.user.mustChangePassword,
+        clientType: isCapacitorClient ? 'capacitor' : 'web',
+      },
       ipAddress: ip,
       userAgent,
     });
@@ -152,6 +164,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         lastLoginAt: new Date().toISOString(),
       },
       sessionExpiresAt: session.expiresAt.toISOString(),
+      ...(isCapacitorClient ? { mobileToken: session.token } : {}),
     });
   }));
 

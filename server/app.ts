@@ -3,7 +3,7 @@ import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type pg from 'pg';
-import { createAuthMiddleware, requireSameOrigin } from './middleware/auth.js';
+import { capacitorCors, createAuthMiddleware, requireSameOrigin } from './middleware/auth.js';
 import { LoginRateLimiter } from './modules/auth/rateLimit.js';
 import { createAcademicsRouter } from './routes/academics.routes.js';
 import { createAdminRouter } from './routes/admin.routes.js';
@@ -17,6 +17,7 @@ import { createLeagueRouter } from './routes/league.routes.js';
 import { createNotificationsRouter } from './routes/notifications.routes.js';
 import { createPlannerRouter } from './routes/planner.routes.js';
 import { createQuizRouter } from './routes/quiz.routes.js';
+import { createReleasesRouter } from './routes/releases.routes.js';
 import { createResultsRouter } from './routes/results.routes.js';
 import { createStudentsRouter } from './routes/students.routes.js';
 import { createToolsRouter } from './routes/tools.routes.js';
@@ -60,6 +61,9 @@ export function createApp(options: CreateAppOptions): express.Express {
     next();
   });
 
+  // Strict origin-allowlisted CORS strictly for native Capacitor Android shells (never wildcard)
+  app.use(capacitorCors);
+
   // Allow up to 600kb strictly on per-student tool storage saves; keep all other routes at 64kb
   app.use('/api/tools/:id/storage', express.json({ limit: '600kb' }));
   app.use(express.json({ limit: '64kb' }));
@@ -89,6 +93,7 @@ export function createApp(options: CreateAppOptions): express.Express {
   );
   const backupDir = options.backupDir ?? path.join(process.cwd(), 'backups');
 
+  app.use('/api/app/releases', createReleasesRouter(options.pool, options.storage.baseDir, requireAuth));
   app.use('/api/dashboard', createDashboardRouter(options.pool, requireAuth, { backupDir }));
   app.use('/api/students', createStudentsRouter(options.pool, requireAuth));
   const aiEnv = {

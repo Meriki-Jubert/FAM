@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ApiError, apiRequest } from '../../lib/api';
+import { cachedApiGet } from '../../lib/offlineSync';
 import type {
   ResitItem,
   ScaleGpaReport,
@@ -151,7 +152,7 @@ export function GpaPanel({
           params.set('weakThreshold', String(th));
         }
         const qs = params.toString();
-        const res = await apiRequest<{
+        const { data: res } = await cachedApiGet<{
           students: StudentSummary[];
           report: StudentGpaReport | null;
         }>(`/api/gpa${qs ? `?${qs}` : ''}`);

@@ -14,3 +14,9 @@ certs
 .gitignore
 *.log
 .DS_Store
+android
+*.jks
+*.keystore
+*.apk
+*.sha256
+

@@ -23,6 +23,7 @@ import {
   type PointerEvent,
 } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { cachedApiGet } from '../../lib/offlineSync';
 import {
   downloadWrappedCardImage,
   downloadWrappedSummaryImage,
@@ -294,7 +295,7 @@ export function WrappedPanel({
         }
         if (canManagePeriods && opts?.preview) params.set('preview', '1');
         const qs = params.toString();
-        const data = await apiRequest<WrappedApiResponse>(`/api/wrapped${qs ? `?${qs}` : ''}`);
+        const { data } = await cachedApiGet<WrappedApiResponse>(`/api/wrapped${qs ? `?${qs}` : ''}`);
         setStudents(data.students);
         setSelectedStudentId(data.selectedStudentId ?? '');
         setAvailableAcademicYears(data.availableAcademicYears ?? []);
@@ -351,7 +352,7 @@ export function WrappedPanel({
         if (effectiveYear) params.set('academicYear', effectiveYear);
         if (canManagePeriods && opts?.preview) params.set('preview', '1');
         const qs = params.toString();
-        const data = await apiRequest<YearlyWrappedApiResponse>(
+        const { data } = await cachedApiGet<YearlyWrappedApiResponse>(
           `/api/wrapped/yearly${qs ? `?${qs}` : ''}`,
         );
         setStudents(data.students);

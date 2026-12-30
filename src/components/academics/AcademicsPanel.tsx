@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { cachedApiGet } from '../../lib/offlineSync';
 import { formatTimestamp } from '../../lib/format';
 import type {
   AcademicContextSourceItemDTO,
@@ -241,7 +242,7 @@ export function AcademicsPanel({
     let active = true;
     const loadStudents = async () => {
       try {
-        const res = await apiRequest<{ students: StudentSummary[] }>('/api/academics/students');
+        const { data: res } = await cachedApiGet<{ students: StudentSummary[] }>('/api/academics/students');
         if (!active) return;
         setStudents(res.students);
         if (currentUser.role !== 'student' && res.students.length > 0) {
@@ -267,23 +268,23 @@ export function AcademicsPanel({
     setLoading(true);
     setError(null);
     try {
-      const [profRes, coursesRes, historyRes, summaryRes, yearsRes] = await Promise.all([
-        apiRequest<{ profile: StudentAcademicProfileDTO }>(`/api/academics/students/${targetId}/profile`),
-        apiRequest<{ courses: EnrolledCourseDTO[] }>(`/api/academics/students/${targetId}/courses`),
-        apiRequest<{ history: CourseAttemptHistoryGroupDTO[] }>(
+      const [profWrap, coursesWrap, historyWrap, summaryWrap, yearsWrap] = await Promise.all([
+        cachedApiGet<{ profile: StudentAcademicProfileDTO }>(`/api/academics/students/${targetId}/profile`),
+        cachedApiGet<{ courses: EnrolledCourseDTO[] }>(`/api/academics/students/${targetId}/courses`),
+        cachedApiGet<{ history: CourseAttemptHistoryGroupDTO[] }>(
           `/api/academics/students/${targetId}/attempt-history`,
         ),
-        apiRequest<{ sourcesSummary: AcademicContextSourceItemDTO[] }>(
+        cachedApiGet<{ sourcesSummary: AcademicContextSourceItemDTO[] }>(
           `/api/academics/students/${targetId}/ai-context-summary`,
         ),
-        apiRequest<{ years: SelectableAcademicYearDTO[] }>(`/api/academics/students/${targetId}/years`),
+        cachedApiGet<{ years: SelectableAcademicYearDTO[] }>(`/api/academics/students/${targetId}/years`),
       ]);
-      setProfile(profRes.profile);
-      syncProfileForm(profRes.profile);
-      setCourses(coursesRes.courses);
-      setAttemptHistory(historyRes.history);
-      setContextSources(summaryRes.sourcesSummary);
-      setYearRecords(yearsRes.years ?? []);
+      setProfile(profWrap.data.profile);
+      syncProfileForm(profWrap.data.profile);
+      setCourses(coursesWrap.data.courses);
+      setAttemptHistory(historyWrap.data.history);
+      setContextSources(summaryWrap.data.sourcesSummary);
+      setYearRecords(yearsWrap.data.years ?? []);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load academics.');
     } finally {

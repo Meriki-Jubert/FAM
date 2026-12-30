@@ -1,3 +1,4 @@
+import { getMobileToken, isNativePlatform, resolveApiUrl } from './platform';
 import { getActiveViewYear } from './yearContext';
 
 export class ApiError extends Error {
@@ -18,17 +19,28 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   if (viewYear && !headers.has('X-Fams-View-Year')) {
     headers.set('X-Fams-View-Year', viewYear);
   }
+
+  const nativeMode = isNativePlatform();
+  if (nativeMode) {
+    headers.set('X-Fams-Client', 'capacitor');
+    const token = getMobileToken();
+    if (token && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
+
   const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData;
   if (init.body && !isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
+  const url = resolveApiUrl(path);
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(url, {
       ...init,
       headers,
-      credentials: 'same-origin',
+      credentials: nativeMode ? 'omit' : 'same-origin',
     });
   } catch {
     throw new ApiError(
@@ -67,3 +79,15 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   return payload as T;
 }
+
+export async function apiUploadFormData<T>(path: string, formData: FormData): Promise<T> {
+  return apiRequest<T>(path, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
+export function resolveDownloadUrl(path: string): string {
+  return resolveApiUrl(path);
+}
+

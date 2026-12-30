@@ -1,7 +1,8 @@
-import { KeyRound, LogOut } from 'lucide-react';
+import { KeyRound, LogOut, Server } from 'lucide-react';
 import { useState } from 'react';
 import { formatRoleLabel, formatTimestamp } from '../lib/format';
 import type { ThemeMode, User } from '../types';
+import { AndroidDownloadCard } from './AndroidDownloadCard';
 import { ChangePasswordView } from './ChangePasswordView';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeToggle } from './ThemeToggle';
@@ -12,6 +13,8 @@ interface AccountPanelProps {
   onThemeChange: (mode: ThemeMode) => void;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onLogout: () => Promise<void>;
+  serverUrl?: string | null;
+  onChangeServer?: () => void;
 }
 
 export function AccountPanel({
@@ -20,6 +23,8 @@ export function AccountPanel({
   onThemeChange,
   onChangePassword,
   onLogout,
+  serverUrl,
+  onChangeServer,
 }: AccountPanelProps) {
   const [showPasswordForm, setShowPasswordForm] = useState(false);
 
@@ -102,6 +107,31 @@ export function AccountPanel({
           </div>
         )}
       </section>
+
+      {onChangeServer && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+                <Server className="h-4 w-4 text-[#0F2942] dark:text-blue-400" aria-hidden="true" />
+                FAMS Server Connection
+              </h2>
+              <p className="mt-1 truncate font-mono text-xs text-slate-600 dark:text-slate-400">
+                {serverUrl || 'Not configured'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onChangeServer}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800"
+            >
+              Change server
+            </button>
+          </div>
+        </section>
+      )}
+
+      <AndroidDownloadCard />
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="flex-1">

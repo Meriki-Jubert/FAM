@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Scale,
   ScrollText,
+  Smartphone,
   Sparkles,
   Timer,
   TrendingUp,
@@ -21,10 +22,11 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AccountPanel } from './components/AccountPanel';
 import { AcademicsPanel } from './components/academics/AcademicsPanel';
 import { AiProvidersPanel } from './components/admin/AiProvidersPanel';
+import { AppReleasesPanel } from './components/admin/AppReleasesPanel';
 import { AuditLogPanel } from './components/admin/AuditLogPanel';
 import { BackupPanel } from './components/admin/BackupPanel';
 import { GradingScalesPanel } from './components/admin/GradingScalesPanel';
@@ -45,12 +47,24 @@ import { QuizRoomPanel } from './components/quiz/QuizRoomPanel';
 import { ResultAuditLogPanel } from './components/results/ResultAuditLogPanel';
 import { ResultsPanel } from './components/results/ResultsPanel';
 import { RoleDashboard } from './components/RoleDashboard';
+import { ServerSetupView } from './components/ServerSetupView';
 import { ThemeToggle } from './components/ThemeToggle';
 import { ToolsPanel } from './components/tools/ToolsPanel';
 import { WrappedPanel } from './components/wrapped/WrappedPanel';
 import { useTheme } from './hooks/useTheme';
 import { ApiError, apiRequest } from './lib/api';
 import { formatRoleLabel } from './lib/format';
+import {
+  cachedApiGet,
+  initOfflineNetworkListeners,
+  setOfflineActiveUser,
+  wipeUserOfflineData,
+} from './lib/offlineSync';
+import {
+  hydratePlatformConfig,
+  isNativePlatform,
+  setMobileToken,
+} from './lib/platform';
 import { setActiveViewYear } from './lib/yearContext';
 import type { DashboardData, SelectableAcademicYearDTO, StudentSummary, User } from './types';
 
@@ -73,6 +87,7 @@ type AppTab =
   | 'links'
   | 'audit'
   | 'backups'
+  | 'releases'
   | 'account';
 
 interface NavItem {
@@ -111,11 +126,14 @@ function buildFallbackSelectableYears(currentYr: string): SelectableAcademicYear
 }
 
 export default function App() {
-  const { mode: themeMode, setMode: setThemeMode } = useTheme();
+  const { mode: themeMode, setMode: setThemeMode, isDark: isDarkTheme } = useTheme();
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [backendUnavailable, setBackendUnavailable] = useState(false);
   const [backendNotice, setBackendNotice] = useState<string | null>(null);
+  const [nativeMode, setNativeMode] = useState(() => isNativePlatform());
+  const [configuredServerUrl, setConfiguredServerUrl] = useState<string | null>(null);
+  const [showServerSetup, setShowServerSetup] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [wrappedInitialMode, setWrappedInitialMode] = useState<'semester' | 'yearly'>('semester');
@@ -136,12 +154,28 @@ export default function App() {
   const hydrateSession = useCallback(async () => {
     setAuthLoading(true);
     try {
+      const platform = await hydratePlatformConfig();
+      setNativeMode(platform.isNative);
+      setConfiguredServerUrl(platform.serverUrl);
+
+      if (platform.isNative && !platform.serverUrl) {
+        setShowServerSetup(true);
+        setUser(null);
+        setOfflineActiveUser(null);
+        setBackendUnavailable(false);
+        setBackendNotice(null);
+        return;
+      }
+
+      setShowServerSetup(false);
       const res = await apiRequest<{ user: User }>('/api/auth/me');
       setUser(res.user);
+      setOfflineActiveUser(res.user.id);
       setBackendUnavailable(false);
       setBackendNotice(null);
     } catch (err) {
       setUser(null);
+      setOfflineActiveUser(null);
       setActiveViewYear(null);
       if (err instanceof ApiError && err.status === 0) {
         setBackendUnavailable(true);
@@ -159,7 +193,7 @@ export default function App() {
     setDashboardLoading(true);
     setDashboardError(null);
     try {
-      const data = await apiRequest<DashboardData>('/api/dashboard');
+      const { data } = await cachedApiGet<DashboardData>('/api/dashboard');
       setDashboardData(data);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PASSWORD_CHANGE_REQUIRED') {
@@ -168,6 +202,7 @@ export default function App() {
       }
       if (err instanceof ApiError && err.status === 401) {
         setUser(null);
+        setOfflineActiveUser(null);
         return;
       }
       setDashboardError(err instanceof ApiError ? err.message : 'Unable to load dashboard.');
@@ -181,7 +216,9 @@ export default function App() {
     try {
       let targetStudentId = user.role === 'student' ? user.id : '';
       if (!targetStudentId) {
-        const listRes = await apiRequest<{ students: StudentSummary[] }>('/api/academics/students');
+        const { data: listRes } = await cachedApiGet<{ students: StudentSummary[] }>(
+          '/api/academics/students',
+        );
         targetStudentId = listRes.students[0]?.id ?? '';
       }
       if (!targetStudentId) {
@@ -191,7 +228,7 @@ export default function App() {
         setSelectedViewYear((prev) => prev || fallbackYr);
         return;
       }
-      const yearsRes = await apiRequest<{
+      const { data: yearsRes } = await cachedApiGet<{
         currentAcademicYear: string;
         years: SelectableAcademicYearDTO[];
       }>(`/api/academics/students/${targetStudentId}/years`);
@@ -213,17 +250,68 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
+    const cleanupOffline = initOfflineNetworkListeners();
     void hydrateSession();
+    return () => cleanupOffline();
   }, [hydrateSession]);
+
+  // Configure native Android back button and status bar appearance
+  useEffect(() => {
+    if (!nativeMode) return;
+    let removeBack: (() => void) | null = null;
+
+    void import('@capacitor/app')
+      .then(async ({ App: CapApp }) => {
+        const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
+          const openDialog = document.querySelector('[role="dialog"]');
+          if (openDialog) {
+            const closeBtn = openDialog.querySelector<HTMLButtonElement>(
+              'button[aria-label*="Close"], button[aria-label*="Cancel"]',
+            );
+            closeBtn?.click();
+            return;
+          }
+          if (activeTab !== 'home' && user) {
+            setActiveTab('home');
+            return;
+          }
+          if (canGoBack) {
+            window.history.back();
+          } else {
+            void CapApp.minimizeApp();
+          }
+        });
+        removeBack = () => void handle.remove();
+      })
+      .catch(() => undefined);
+
+    return () => {
+      removeBack?.();
+    };
+  }, [nativeMode, activeTab, user]);
+
+  useEffect(() => {
+    if (!nativeMode) return;
+    void import('@capacitor/status-bar')
+      .then(async ({ StatusBar, Style }) => {
+        await StatusBar.setStyle({ style: isDarkTheme ? Style.Dark : Style.Light });
+        await StatusBar.setBackgroundColor({ color: isDarkTheme ? '#0B1220' : '#FFFFFF' });
+      })
+      .catch(() => undefined);
+  }, [nativeMode, isDarkTheme]);
 
   useEffect(() => {
     if (user && !user.mustChangePassword) {
+      setOfflineActiveUser(user.id);
       void loadDashboard();
       void loadSelectableYears();
     } else {
       setDashboardData(null);
       setActiveViewYear(null);
       setSelectedViewYear('');
+      if (!user) {
+        setOfflineActiveUser(null);
+      }
     }
   }, [user, loadDashboard, loadSelectableYears]);
 
@@ -250,23 +338,39 @@ export default function App() {
 
   const handleLogin = async (username: string, password: string) => {
     setActiveViewYear(null);
-    const res = await apiRequest<{ user: User }>('/api/auth/login', {
+    const res = await apiRequest<{ user: User; mobileToken?: string }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({
+        username,
+        password,
+        clientType: nativeMode ? 'capacitor' : 'web',
+      }),
     });
+    if (nativeMode && res.mobileToken) {
+      await setMobileToken(res.mobileToken);
+    }
     setBackendUnavailable(false);
     setBackendNotice(null);
     setSelectedViewYear('');
     setActiveTab('home');
+    setOfflineActiveUser(res.user.id);
     setUser(res.user);
   };
 
   const handleLogout = async () => {
+    const previousUserId = user?.id ?? null;
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // Clear local auth state even if session already expired
     }
+    if (nativeMode) {
+      await setMobileToken(null);
+    }
+    if (previousUserId) {
+      await wipeUserOfflineData(previousUserId);
+    }
+    setOfflineActiveUser(null);
     setActiveViewYear(null);
     setSelectedViewYear('');
     setUser(null);
@@ -290,6 +394,22 @@ export default function App() {
     );
   }
 
+  if (showServerSetup) {
+    return (
+      <ServerSetupView
+        initialUrl={configuredServerUrl}
+        onConnected={(nextUrl) => {
+          setConfiguredServerUrl(nextUrl);
+          setShowServerSetup(false);
+          void hydrateSession();
+        }}
+        onCancel={configuredServerUrl ? () => setShowServerSetup(false) : undefined}
+        themeMode={themeMode}
+        onThemeChange={setThemeMode}
+      />
+    );
+  }
+
   if (!user) {
     return (
       <>
@@ -300,6 +420,8 @@ export default function App() {
           backendNotice={backendNotice}
           themeMode={themeMode}
           onThemeChange={setThemeMode}
+          serverUrl={configuredServerUrl}
+          onChangeServer={nativeMode ? () => setShowServerSetup(true) : undefined}
         />
       </>
     );
@@ -337,6 +459,7 @@ export default function App() {
           { id: 'links', label: 'Links', Icon: Link2 },
           { id: 'audit', label: 'Audit', Icon: ScrollText },
           { id: 'backups', label: 'Backups', Icon: DatabaseBackup },
+          { id: 'releases', label: 'Android App', Icon: Smartphone },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
       : user.role === 'parent'
@@ -385,7 +508,7 @@ export default function App() {
               : ['academics', 'results', 'gpa', 'focus', 'league', 'planner', 'wrapped', 'tools', 'scales', 'ai-providers'],
           },
           { id: 'users', label: 'Users', Icon: Users, activeGroup: ['users', 'links'] },
-          { id: 'audit', label: 'Audit', Icon: ScrollText, activeGroup: ['audit', 'backups'] },
+          { id: 'audit', label: 'Audit', Icon: ScrollText, activeGroup: ['audit', 'backups', 'releases'] },
           { id: 'account', label: 'Account', Icon: UserIcon },
         ]
       : user.role === 'parent'
@@ -890,18 +1013,18 @@ export default function App() {
               </div>
             )}
 
-            {user.role === 'admin' && (activeTab === 'audit' || activeTab === 'backups') && (
+            {user.role === 'admin' && (activeTab === 'audit' || activeTab === 'backups' || activeTab === 'releases') && (
               <div
-                className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                className="mb-5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 lg:hidden dark:border-slate-800 dark:bg-slate-900"
                 role="tablist"
-                aria-label="Audit and backup sections"
+                aria-label="Audit, backup, and release sections"
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'audit'}
                   onClick={() => setActiveTab('audit')}
-                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                  className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
                     activeTab === 'audit'
                       ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                       : 'text-slate-600 dark:text-slate-400'
@@ -914,13 +1037,26 @@ export default function App() {
                   role="tab"
                   aria-selected={activeTab === 'backups'}
                   onClick={() => setActiveTab('backups')}
-                  className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
+                  className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
                     activeTab === 'backups'
                       ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   Backups
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'releases'}
+                  onClick={() => setActiveTab('releases')}
+                  className={`min-h-[40px] rounded-lg text-xs font-medium transition-colors sm:text-sm ${
+                    activeTab === 'releases'
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Android App
                 </button>
               </div>
             )}
@@ -1041,6 +1177,8 @@ export default function App() {
               <BackupPanel onDataChanged={() => void loadDashboard()} />
             )}
 
+            {activeTab === 'releases' && user.role === 'admin' && <AppReleasesPanel />}
+
             {activeTab === 'account' && (
               <AccountPanel
                 user={user}
@@ -1048,6 +1186,8 @@ export default function App() {
                 onThemeChange={setThemeMode}
                 onChangePassword={handleChangePassword}
                 onLogout={handleLogout}
+                serverUrl={configuredServerUrl}
+                onChangeServer={nativeMode ? () => setShowServerSetup(true) : undefined}
               />
             )}
           </main>

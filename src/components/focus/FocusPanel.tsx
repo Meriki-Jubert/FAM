@@ -15,6 +15,15 @@ import {
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
 import { formatDurationHms, formatDurationShort, formatTimestamp } from '../../lib/format';
+import { setCachedEntry } from '../../lib/offlineStore';
+import {
+  cachedApiGet,
+  generateClientOpId,
+  isNetworkOrOfflineError,
+  onOfflineSyncCompleted,
+  queueOfflineAction,
+} from '../../lib/offlineSync';
+import { getActiveViewYear } from '../../lib/yearContext';
 import type {
   FocusCourseOption,
   FocusSessionDTO,
@@ -64,6 +73,7 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [cachedNoticeAt, setCachedNoticeAt] = useState<string | null>(null);
 
   // Course selection & add new course
   const [selectedCourseKey, setSelectedCourseKey] = useState('');
@@ -99,15 +109,17 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
           params.set('studentId', sid);
         }
         const qs = params.toString();
-        const res = await apiRequest<{
+        const apiPath = `/api/focus${qs ? `?${qs}` : ''}`;
+        const { data: res, fromCache, updatedAt } = await cachedApiGet<{
           students: StudentSummary[];
           liveStatuses: StudentLiveStatus[];
           data: StudentFocusReport | null;
-        }>(`/api/focus${qs ? `?${qs}` : ''}`);
+        }>(apiPath, { cacheKey: apiPath });
 
         setStudents(res.students);
         setLiveStatuses(res.liveStatuses ?? []);
         setData(res.data);
+        setCachedNoticeAt(fromCache ? updatedAt : null);
         if (!isStudent && !sid && res.students.length > 0) {
           setSelectedStudentId(res.students[0].id);
         }
@@ -149,15 +161,21 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-sync whenever returning to tab or unlocking phone
+  // Re-sync whenever returning to tab, unlocking phone, or finishing offline queue replay
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void loadFocus(undefined, true);
       }
     };
+    const unsubscribeSync = onOfflineSyncCompleted(() => {
+      void loadFocus(undefined, true);
+    });
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubscribeSync();
+    };
   }, [loadFocus]);
 
   // 1-second server-synced ticker while any timer is running
@@ -289,6 +307,15 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     }
   };
 
+  const persistLocalFocusCache = async (nextReport: StudentFocusReport) => {
+    const yearScope = getActiveViewYear() ?? 'current';
+    await setCachedEntry(currentUser.id, yearScope, '/api/focus', {
+      students,
+      liveStatuses,
+      data: nextReport,
+    });
+  };
+
   const handleStart = async () => {
     if (!selectedCourse) {
       setError('Select or add a course before starting the focus timer.');
@@ -309,7 +336,61 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
       });
       await loadFocus(undefined, true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not start timer.');
+      if (isStudent && data && isNetworkOrOfflineError(err)) {
+        const clientOpId = generateClientOpId();
+        const localSessionId = `offline-${clientOpId}`;
+        const nowIso = new Date().toISOString();
+        const capIso = new Date(Date.now() + MAX_SESSION_SECONDS * 1000).toISOString();
+        const localSession: FocusSessionDTO = {
+          id: localSessionId,
+          studentId: currentUser.id,
+          courseCode: selectedCourse.courseCode,
+          courseName: selectedCourse.courseName,
+          creditValue: selectedCourse.creditValue,
+          source: selectedCourse.source,
+          status: 'running',
+          startedAt: nowIso,
+          lastResumedAt: nowIso,
+          accumulatedSeconds: 0,
+          durationSeconds: 0,
+          liveElapsedSeconds: 0,
+          checkinPending: false,
+          checkinPromptedAt: null,
+          checkinDeadlineAt: null,
+          nextCheckinAt: null,
+          capAt: capIso,
+          pauseReason: null,
+          endedAt: null,
+          endReason: null,
+        };
+        const nextReport: StudentFocusReport = {
+          ...data,
+          serverNow: nowIso,
+          activeSession: localSession,
+        };
+        setData(nextReport);
+        setClockOffsetMs(0);
+        setTickNowMs(Date.now());
+        setCachedNoticeAt(nowIso);
+        await persistLocalFocusCache(nextReport);
+        await queueOfflineAction({
+          userId: currentUser.id,
+          clientOpId,
+          kind: 'focus_start',
+          label: `Start Focus · ${selectedCourse.courseCode}`,
+          payload: {
+            localSessionId,
+            courseCode: selectedCourse.courseCode,
+            courseName: selectedCourse.courseName,
+            creditValue: selectedCourse.creditValue,
+            source: selectedCourse.source,
+            startedAt: nowIso,
+          },
+        });
+        setFeedback(`Started ${selectedCourse.courseCode} offline. Elapsed time will sync when back online.`);
+      } else {
+        setError(err instanceof ApiError ? err.message : 'Could not start timer.');
+      }
     } finally {
       setActionBusy(false);
     }
@@ -320,6 +401,95 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     setActionBusy(true);
     setError(null);
     setFeedback(null);
+
+    const applyLocalOfflineTimerAction = async () => {
+      if (!data) return;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const elapsedNow = liveElapsedSeconds;
+      let nextActive: FocusSessionDTO | null = activeSession;
+      let nextReportData = data.report;
+
+      if (action === 'pause') {
+        nextActive = {
+          ...activeSession,
+          status: 'paused',
+          accumulatedSeconds: elapsedNow,
+          liveElapsedSeconds: elapsedNow,
+          lastResumedAt: null,
+          checkinPending: false,
+          pauseReason: 'manual',
+        };
+      } else if (action === 'resume') {
+        nextActive = {
+          ...activeSession,
+          status: 'running',
+          lastResumedAt: nowIso,
+          checkinPending: false,
+          pauseReason: null,
+        };
+      } else if (action === 'checkin') {
+        nextActive = {
+          ...activeSession,
+          checkinPending: false,
+        };
+      } else if (action === 'stop') {
+        const addedSec = Math.max(0, elapsedNow - activeSession.liveElapsedSeconds);
+        nextActive = null;
+        nextReportData = {
+          ...data.report,
+          todaySeconds: data.report.todaySeconds + addedSec,
+          weekSeconds: data.report.weekSeconds + addedSec,
+          monthSeconds: data.report.monthSeconds + addedSec,
+        };
+      }
+
+      const nextReport: StudentFocusReport = {
+        ...data,
+        serverNow: nowIso,
+        activeSession: nextActive,
+        report: nextReportData,
+      };
+      setData(nextReport);
+      setCachedNoticeAt(nowIso);
+      await persistLocalFocusCache(nextReport);
+
+      const kindMap = {
+        pause: 'focus_pause',
+        resume: 'focus_resume',
+        stop: 'focus_stop',
+        checkin: 'focus_checkin',
+      } as const;
+      const labelMap = {
+        pause: `Pause Focus · ${activeSession.courseCode}`,
+        resume: `Resume Focus · ${activeSession.courseCode}`,
+        stop: `Complete Focus · ${activeSession.courseCode} (${formatDurationShort(elapsedNow)})`,
+        checkin: `Focus Check-in · ${activeSession.courseCode}`,
+      } as const;
+
+      await queueOfflineAction({
+        userId: currentUser.id,
+        kind: kindMap[action],
+        label: labelMap[action],
+        payload: {
+          sessionId: activeSession.id,
+          actionAt: nowIso,
+          elapsedSeconds: elapsedNow,
+        },
+      });
+      setFeedback(
+        action === 'stop'
+          ? 'Session saved offline and queued to sync when back online.'
+          : 'Updated offline. Will sync automatically when connected.',
+      );
+    };
+
+    if (activeSession.id.startsWith('offline-') && isStudent) {
+      await applyLocalOfflineTimerAction();
+      setActionBusy(false);
+      return;
+    }
+
     try {
       const res = await apiRequest<{
         timedOut?: boolean;
@@ -343,7 +513,11 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
       }
       await loadFocus(undefined, true);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : `Could not ${action} timer.`);
+      if (isStudent && data && isNetworkOrOfflineError(err)) {
+        await applyLocalOfflineTimerAction();
+      } else {
+        setError(err instanceof ApiError ? err.message : `Could not ${action} timer.`);
+      }
     } finally {
       setActionBusy(false);
     }
@@ -472,6 +646,12 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
           Refresh
         </button>
       </div>
+
+      {cachedNoticeAt && (
+        <p className="text-xs text-amber-800 dark:text-amber-300">
+          Saved offline snapshot · Last updated {formatTimestamp(cachedNoticeAt)}
+        </p>
+      )}
 
       {error && (
         <div

@@ -1630,3 +1630,22 @@ export interface SelectableAcademicYearDTO {
   department: string | null;
   source: 'current' | 'manual' | 'backfill' | 'none';
 }
+
+export interface AppReleaseDTO {
+  id: string;
+  versionName: string;
+  versionCode: number;
+  releaseNotes: string | null;
+  githubReleaseUrl: string | null;
+  hasServerApk: boolean;
+  originalFilename: string | null;
+  fileSizeBytes: number | null;
+  sha256Checksum: string | null;
+  downloadUrl: string | null;
+  isActive: boolean;
+  uploadedBy: string | null;
+  uploadedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

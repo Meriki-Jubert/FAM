@@ -17,3 +17,12 @@ certs/
 *.key
 *.crt
 *.p12
+
+# Android build artifacts and signing keys
+android/
+*.jks
+*.keystore
+*.b64
+*.apk
+*.sha256
+

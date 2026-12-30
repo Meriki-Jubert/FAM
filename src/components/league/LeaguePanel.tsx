@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { cachedApiGet } from '../../lib/offlineSync';
 import type {
   FamilyLeagueDTO,
   LeagueBadgeId,
@@ -186,7 +187,7 @@ export function LeaguePanel({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ data: FamilyLeagueDTO }>('/api/league');
+      const { data: res } = await cachedApiGet<{ data: FamilyLeagueDTO }>('/api/league');
       setData(res.data);
       if (!editingGoal) {
         setGoalHoursInput(String(res.data.familyGoal.weeklyHoursTarget));

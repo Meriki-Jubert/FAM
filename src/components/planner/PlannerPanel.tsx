@@ -23,6 +23,15 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { formatTimestamp } from '../../lib/format';
+import { setCachedEntry } from '../../lib/offlineStore';
+import {
+  cachedApiGet,
+  isNetworkOrOfflineError,
+  onOfflineSyncCompleted,
+  queueOfflineAction,
+} from '../../lib/offlineSync';
+import { getActiveViewYear } from '../../lib/yearContext';
 import type {
   NaturalPlannerDraft,
   ParentPlannerViewDTO,
@@ -109,6 +118,7 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [studentView, setStudentView] = useState<StudentPlannerViewDTO | null>(null);
   const [parentView, setParentView] = useState<ParentPlannerViewDTO | null>(null);
+  const [cachedNoticeAt, setCachedNoticeAt] = useState<string | null>(null);
 
   // Student check-in form state
   const [dayType, setDayType] = useState<PlannerDayType>('school_day');
@@ -207,16 +217,18 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
         currentUser.role !== 'student' && targetId
           ? `?studentId=${encodeURIComponent(targetId)}`
           : '';
-      const res = await apiRequest<{
+      const apiPath = `/api/planner${qs}`;
+      const { data: res, fromCache, updatedAt } = await cachedApiGet<{
         role: User['role'];
         students: StudentSummary[];
         studentView: StudentPlannerViewDTO | null;
         parentView: ParentPlannerViewDTO | null;
-      }>(`/api/planner${qs}`);
+      }>(apiPath, { cacheKey: apiPath });
 
       setStudents(res.students ?? []);
       setStudentView(res.studentView);
       setParentView(res.parentView);
+      setCachedNoticeAt(fromCache ? updatedAt : null);
 
       if (currentUser.role !== 'student' && !targetId && res.students.length > 0) {
         setSelectedStudentId(res.students[0].id);
@@ -263,7 +275,21 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
 
   useEffect(() => {
     void loadPlanner();
+    const unsubscribeSync = onOfflineSyncCompleted(() => {
+      void loadPlanner();
+    });
+    return () => unsubscribeSync();
   }, [loadPlanner]);
+
+  const persistLocalPlannerCache = async (nextStudentView: StudentPlannerViewDTO) => {
+    const yearScope = getActiveViewYear() ?? 'current';
+    await setCachedEntry(currentUser.id, yearScope, '/api/planner', {
+      role: currentUser.role,
+      students,
+      studentView: nextStudentView,
+      parentView,
+    });
+  };
 
   const handleSaveCheckin = async (e: FormEvent) => {
     e.preventDefault();
@@ -283,10 +309,45 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       setNotice({ tone: 'success', text: "Today's session plan updated based on your check-in." });
       await loadPlanner();
     } catch (err) {
-      setNotice({
-        tone: 'error',
-        text: err instanceof ApiError ? err.message : 'Could not save check-in.',
-      });
+      if (currentUser.role === 'student' && studentView && isNetworkOrOfflineError(err)) {
+        const nowIso = new Date().toISOString();
+        const nextView: StudentPlannerViewDTO = {
+          ...studentView,
+          checkin: {
+            planDate: studentView.todayDate,
+            dayType,
+            isSchoolDay,
+            returnTime: isSchoolDay ? returnTime : null,
+            energy,
+            heavyDay,
+            updatedAt: nowIso,
+          },
+        };
+        setStudentView(nextView);
+        setCachedNoticeAt(nowIso);
+        await persistLocalPlannerCache(nextView);
+        await queueOfflineAction({
+          userId: currentUser.id,
+          kind: 'planner_checkin',
+          label: `Planner check-in (${dayType.replace('_', ' ')} · ${energy} energy)`,
+          payload: {
+            dayType,
+            isSchoolDay,
+            returnTime: isSchoolDay ? returnTime : null,
+            energy,
+            heavyDay,
+          },
+        });
+        setNotice({
+          tone: 'warn',
+          text: 'Check-in saved offline. Your schedule will refresh and sync when connected.',
+        });
+      } else {
+        setNotice({
+          tone: 'error',
+          text: err instanceof ApiError ? err.message : 'Could not save check-in.',
+        });
+      }
     } finally {
       setSavingCheckin(false);
     }
@@ -335,10 +396,32 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       setNotice({ tone: 'success', text: `Updated time for ${item.title}.` });
       await loadPlanner();
     } catch (err) {
-      setNotice({
-        tone: 'error',
-        text: err instanceof ApiError ? err.message : 'Could not update block time.',
-      });
+      if (currentUser.role === 'student' && studentView?.plan && isNetworkOrOfflineError(err)) {
+        const nowIso = new Date().toISOString();
+        const nextPlan = {
+          ...studentView.plan,
+          items: studentView.plan.items.map((it) =>
+            it.id === item.id ? { ...it, startTime: editStartTime, endTime: editEndTime } : it,
+          ),
+        };
+        const nextView = { ...studentView, plan: nextPlan };
+        setStudentView(nextView);
+        setCachedNoticeAt(nowIso);
+        setEditingItemId(null);
+        await persistLocalPlannerCache(nextView);
+        await queueOfflineAction({
+          userId: currentUser.id,
+          kind: 'planner_item_time',
+          label: `Edit time · ${item.title} (${editStartTime}–${editEndTime})`,
+          payload: { itemId: item.id, startTime: editStartTime, endTime: editEndTime },
+        });
+        setNotice({ tone: 'warn', text: `Time saved offline for ${item.title}. Will sync when connected.` });
+      } else {
+        setNotice({
+          tone: 'error',
+          text: err instanceof ApiError ? err.message : 'Could not update block time.',
+        });
+      }
     } finally {
       setSavingEditTime(false);
     }
@@ -382,10 +465,36 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
       }
       await loadPlanner();
     } catch (err) {
-      setNotice({
-        tone: 'error',
-        text: err instanceof ApiError ? err.message : 'Unable to update plan item.',
-      });
+      if (currentUser.role === 'student' && studentView?.plan && isNetworkOrOfflineError(err)) {
+        const nowIso = new Date().toISOString();
+        const nextStatus: PlannerPlanItemDTO['status'] =
+          action === 'accept' ? 'accepted' : action === 'postpone' ? 'postponed' : 'dismissed';
+        const nextPlan = {
+          ...studentView.plan,
+          items: studentView.plan.items.map((it) =>
+            it.id === item.id ? { ...it, status: nextStatus } : it,
+          ),
+        };
+        const nextView = { ...studentView, plan: nextPlan };
+        setStudentView(nextView);
+        setCachedNoticeAt(nowIso);
+        await persistLocalPlannerCache(nextView);
+        await queueOfflineAction({
+          userId: currentUser.id,
+          kind: 'planner_item_action',
+          label: `Planner ${action} · ${item.title}`,
+          payload: { itemId: item.id, action },
+        });
+        setNotice({
+          tone: 'warn',
+          text: `Saved offline (${nextStatus}). Will sync automatically when back online.`,
+        });
+      } else {
+        setNotice({
+          tone: 'error',
+          text: err instanceof ApiError ? err.message : 'Unable to update plan item.',
+        });
+      }
     } finally {
       setItemBusyId(null);
     }
@@ -797,6 +906,11 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               Upcoming exams, assignments, and plan follow-through for linked students. Energy check-ins stay private to each student.
             </p>
+            {cachedNoticeAt && (
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">
+                Saved offline snapshot · Last updated {formatTimestamp(cachedNoticeAt)}
+              </p>
+            )}
           </div>
           {students.length > 0 && (
             <select
@@ -970,6 +1084,11 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             {studentView.todayDate} ({studentView.timezone}) · Session-based schedule ({studentView.settings.preferredBlockMinutes} min blocks), meals &amp; rest protected, nothing after bedtime ({studentView.settings.bedtime}).
           </p>
+          {cachedNoticeAt && (
+            <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">
+              Saved offline snapshot · Last updated {formatTimestamp(cachedNoticeAt)}
+            </p>
+          )}
         </div>
 
         <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-slate-900">
