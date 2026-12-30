@@ -19,6 +19,7 @@ import {
   getPlannerCheckin,
   upsertPlannerCheckin,
 } from '../modules/planner/planner.service.js';
+import { emitStudentDomainEvent } from '../modules/realtime/liveEvents.js';
 
 const hhmmSchema = z.string().refine(isValidHhmm, 'Time must be formatted as HH:MM.');
 
@@ -332,9 +333,23 @@ export function createAppNotificationsRouter(
           overrideCheckin: checkin,
           aiEnv,
         });
+        void emitStudentDomainEvent(
+          pool,
+          studentId,
+          'planner:updated',
+          { studentId, action: 'auto_return' },
+          { studentOnly: true },
+        ).catch(() => undefined);
         res.status(200).json({ status: 'plan_built', checkin, plan });
         return;
       }
+      void emitStudentDomainEvent(
+        pool,
+        studentId,
+        'planner:updated',
+        { studentId, action: 'auto_return' },
+        { studentOnly: true },
+      ).catch(() => undefined);
       res.status(200).json({ status: 'auto_filled', checkin, plan: null });
       return;
     }
@@ -359,6 +374,13 @@ export function createAppNotificationsRouter(
         overrideCheckin: checkin,
         aiEnv,
       });
+      void emitStudentDomainEvent(
+        pool,
+        studentId,
+        'planner:updated',
+        { studentId, action: 'auto_return' },
+        { studentOnly: true },
+      ).catch(() => undefined);
       res.status(200).json({ status: 'energy_updated_kept_manual', checkin, plan });
       return;
     }
@@ -384,6 +406,13 @@ export function createAppNotificationsRouter(
       overrideCheckin: checkin,
       aiEnv,
     });
+    void emitStudentDomainEvent(
+      pool,
+      studentId,
+      'planner:updated',
+      { studentId, action: 'auto_return' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ status: 'plan_built', checkin, plan });
   }));
 

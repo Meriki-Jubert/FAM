@@ -11,13 +11,14 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../lib/api';
 import { formatTimestamp } from '../lib/format';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../lib/liveEvents';
 import type { NotificationDTO, NotificationEventType, NotificationTargetTab } from '../types';
 
 interface NotificationsMenuProps {
   onNavigate: (tab: NotificationTargetTab) => void;
 }
 
-const POLL_INTERVAL_MS = 60_000;
+const FALLBACK_POLL_INTERVAL_MS = 180_000;
 
 function NotificationIcon({ type }: { type: NotificationEventType }) {
   switch (type) {
@@ -74,10 +75,20 @@ export function NotificationsMenu({ onNavigate }: NotificationsMenuProps) {
 
   useEffect(() => {
     void loadNotifications(true);
+    const unsubEvent = subscribeLiveEvent('notification:created', () => {
+      void loadNotifications(true);
+    });
+    const unsubReconnect = subscribeLiveReconnect(() => {
+      void loadNotifications(true);
+    });
     const timer = window.setInterval(() => {
       void loadNotifications(true);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    }, FALLBACK_POLL_INTERVAL_MS);
+    return () => {
+      unsubEvent();
+      unsubReconnect();
+      window.clearInterval(timer);
+    };
   }, [loadNotifications]);
 
   useEffect(() => {

@@ -30,6 +30,7 @@ import {
   notifyAppStudyFinished,
   notifyAppStudyStarted,
 } from '../modules/notifications/appNotifications.service.js';
+import { emitStudentDomainEvent } from '../modules/realtime/liveEvents.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 
 const uuidSchema = z.string().uuid();
@@ -239,6 +240,10 @@ export function createFocusRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'goals',
+    }).catch(() => undefined);
     res.status(200).json({ goals });
   }));
 
@@ -273,6 +278,14 @@ export function createFocusRouter(
         studentName: req.auth!.user.displayName,
         courseCode: session.courseCode,
         courseName: session.courseName,
+      }).catch(() => undefined);
+      void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+        studentId: req.auth!.user.id,
+        action: 'started',
+        sessionId: session.id,
+      }).catch(() => undefined);
+      void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+        studentId: req.auth!.user.id,
       }).catch(() => undefined);
       res.status(201).json({ session });
     } catch (err) {
@@ -316,6 +329,14 @@ export function createFocusRouter(
         userAgent: getUserAgent(req),
       });
     }
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'paused',
+      sessionId: result.session.id,
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+      studentId: req.auth!.user.id,
+    }).catch(() => undefined);
     res.status(200).json(result);
   }));
 
@@ -347,6 +368,14 @@ export function createFocusRouter(
         userAgent: getUserAgent(req),
       });
     }
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'resumed',
+      sessionId: session.id,
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+      studentId: req.auth!.user.id,
+    }).catch(() => undefined);
     res.status(200).json({ session });
   }));
 
@@ -362,6 +391,11 @@ export function createFocusRouter(
       res.status(404).json({ error: 'Focus session not found.', code: 'NOT_FOUND' });
       return;
     }
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'checkin',
+      sessionId: idCheck.data,
+    }).catch(() => undefined);
     res.status(200).json(result);
   }));
 
@@ -401,6 +435,14 @@ export function createFocusRouter(
       courseCode: result.session.courseCode,
       durationSeconds: result.session.durationSeconds,
     }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'stopped',
+      sessionId: result.session.id,
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+      studentId: req.auth!.user.id,
+    }).catch(() => undefined);
     res.status(200).json(result);
   }));
 
@@ -433,6 +475,15 @@ export function createFocusRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+      studentId: req.auth!.user.id,
+      action: 'deleted',
+      sessionId: idCheck.data,
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+      studentId: req.auth!.user.id,
+    }).catch(() => undefined);
 
     res.status(200).json({ ok: true, deleted });
   }));

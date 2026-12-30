@@ -23,6 +23,9 @@ import { readExamTimetableFile } from '../modules/ai/timetableAi.service.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
 import { formatDoualaDateKey } from '../modules/focus/doualaTime.js';
 import {
+  notifyAppStudyStarted,
+} from '../modules/notifications/appNotifications.service.js';
+import {
   createPlannerDeadline,
   deletePlannerDeadline,
   editPlanItemTime,
@@ -35,6 +38,7 @@ import {
   upsertPlannerCheckin,
   upsertPlannerSettings,
 } from '../modules/planner/planner.service.js';
+import { emitStudentDomainEvent } from '../modules/realtime/liveEvents.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 
 const MAX_TIMETABLE_BYTES = 10 * 1024 * 1024;
@@ -319,6 +323,14 @@ export function createPlannerRouter(
       userAgent: getUserAgent(req),
     });
 
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'settings' },
+      { studentOnly: true },
+    ).catch(() => undefined);
+
     res.status(200).json({ settings });
   }));
 
@@ -356,6 +368,14 @@ export function createPlannerRouter(
       aiEnv,
     });
 
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'checkin' },
+      { studentOnly: true },
+    ).catch(() => undefined);
+
     res.status(200).json({ checkin, plan, suppressed });
   }));
 
@@ -373,6 +393,13 @@ export function createPlannerRouter(
       instruction: parsed.data.instruction ?? null,
       refresh: parsed.data.refresh || Boolean(parsed.data.instruction),
     });
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'generated' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ plan, suppressed });
   }));
 
@@ -402,6 +429,11 @@ export function createPlannerRouter(
       userAgent: getUserAgent(req),
     });
 
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'planner:updated', {
+      studentId: req.auth!.user.id,
+      action: 'deadline',
+    }).catch(() => undefined);
+
     res.status(201).json({ deadline });
   }));
 
@@ -425,6 +457,10 @@ export function createPlannerRouter(
       res.status(404).json({ error: 'Exam or assignment not found.', code: 'NOT_FOUND' });
       return;
     }
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'planner:updated', {
+      studentId: req.auth!.user.id,
+      action: 'deadline',
+    }).catch(() => undefined);
     res.status(200).json({ deadline });
   }));
 
@@ -439,6 +475,10 @@ export function createPlannerRouter(
       res.status(404).json({ error: 'Exam or assignment not found.', code: 'NOT_FOUND' });
       return;
     }
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'planner:updated', {
+      studentId: req.auth!.user.id,
+      action: 'deadline',
+    }).catch(() => undefined);
     res.status(200).json({ ok: true });
   }));
 
@@ -469,7 +509,28 @@ export function createPlannerRouter(
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
       });
+      void notifyAppStudyStarted(pool, {
+        studentId: req.auth!.user.id,
+        studentName: req.auth!.user.displayName,
+        courseCode: result.session.courseCode,
+        courseName: result.session.courseName,
+      }).catch(() => undefined);
+      void emitStudentDomainEvent(pool, req.auth!.user.id, 'focus:updated', {
+        studentId: req.auth!.user.id,
+        action: 'started',
+        sessionId: result.session.id,
+      }).catch(() => undefined);
+      void emitStudentDomainEvent(pool, req.auth!.user.id, 'dashboard:updated', {
+        studentId: req.auth!.user.id,
+      }).catch(() => undefined);
     }
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'item_accepted' },
+      { studentOnly: true },
+    ).catch(() => undefined);
 
     res.status(200).json({
       item: result.item,
@@ -489,6 +550,13 @@ export function createPlannerRouter(
       res.status(404).json({ error: result.error, code: result.code });
       return;
     }
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'item_postponed' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ item: result.item });
   }));
 
@@ -503,6 +571,13 @@ export function createPlannerRouter(
       res.status(404).json({ error: result.error, code: result.code });
       return;
     }
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'item_dismissed' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ item: result.item });
   }));
 
@@ -531,6 +606,13 @@ export function createPlannerRouter(
       res.status(result.code === 'NOT_FOUND' ? 404 : 400).json({ error: result.error, code: result.code });
       return;
     }
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'item_edited' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ item: result.item, plannedStudyMinutes: result.plannedStudyMinutes });
   }));
 
@@ -542,6 +624,13 @@ export function createPlannerRouter(
     }
     const planDate = formatDoualaDateKey(Date.now());
     await restoreSuppressedSubject(pool, req.auth!.user.id, parsed.data.subjectKey, planDate);
+    void emitStudentDomainEvent(
+      pool,
+      req.auth!.user.id,
+      'planner:updated',
+      { studentId: req.auth!.user.id, action: 'restored' },
+      { studentOnly: true },
+    ).catch(() => undefined);
     res.status(200).json({ ok: true });
   }));
 
@@ -699,6 +788,10 @@ export function createPlannerRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+    void emitStudentDomainEvent(pool, req.auth!.user.id, 'planner:updated', {
+      studentId: req.auth!.user.id,
+      action: 'deadline',
+    }).catch(() => undefined);
     res.status(201).json({ deadlines: created });
   }));
 

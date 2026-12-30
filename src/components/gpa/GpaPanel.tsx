@@ -27,6 +27,7 @@ import {
 } from 'recharts';
 import { ApiError, apiRequest } from '../../lib/api';
 import { consumePendingNotificationStudentId } from '../../lib/androidNotifications';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../../lib/liveEvents';
 import { cachedApiGet } from '../../lib/offlineSync';
 import type {
   ResitItem,
@@ -181,6 +182,19 @@ export function GpaPanel({
     void loadGpa();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const unsubResults = subscribeLiveEvent('results:updated', () => {
+      void loadGpa(selectedStudentId || undefined, appliedThreshold);
+    });
+    const unsubReconnect = subscribeLiveReconnect(() => {
+      void loadGpa(selectedStudentId || undefined, appliedThreshold);
+    });
+    return () => {
+      unsubResults();
+      unsubReconnect();
+    };
+  }, [loadGpa, selectedStudentId, appliedThreshold]);
 
   const activeScale: ScaleGpaReport | null = useMemo(() => {
     if (!report || report.reports.length === 0) return null;

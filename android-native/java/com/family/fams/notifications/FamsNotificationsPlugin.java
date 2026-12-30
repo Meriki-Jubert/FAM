@@ -278,7 +278,10 @@ public class FamsNotificationsPlugin extends Plugin {
 
     @PluginMethod
     public void syncNow(PluginCall call) {
-        FamsSyncWorker.enqueueOneShot(getContext());
+        final Context appContext = getContext().getApplicationContext();
+        Thread t = new Thread(() -> FamsSyncWorker.syncNow(appContext), "fams-sync-now");
+        t.setDaemon(true);
+        t.start();
         call.resolve();
     }
 

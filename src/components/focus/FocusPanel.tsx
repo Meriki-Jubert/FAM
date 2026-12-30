@@ -19,6 +19,7 @@ import {
   syncNativeTimerNotification,
 } from '../../lib/androidNotifications';
 import { formatDurationHms, formatDurationShort, formatTimestamp } from '../../lib/format';
+import { subscribeLiveEvent, subscribeLiveReconnect } from '../../lib/liveEvents';
 import { setCachedEntry } from '../../lib/offlineStore';
 import {
   cachedApiGet,
@@ -167,7 +168,7 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-sync whenever returning to tab, unlocking phone, or finishing offline queue replay
+  // Re-sync live on server events, returning to tab, unlocking phone, or finishing offline queue replay
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -177,10 +178,18 @@ export function FocusPanel({ currentUser }: FocusPanelProps) {
     const unsubscribeSync = onOfflineSyncCompleted(() => {
       void loadFocus(undefined, true);
     });
+    const unsubscribeLive = subscribeLiveEvent('focus:updated', () => {
+      void loadFocus(undefined, true);
+    });
+    const unsubscribeReconnect = subscribeLiveReconnect(() => {
+      void loadFocus(undefined, true);
+    });
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       unsubscribeSync();
+      unsubscribeLive();
+      unsubscribeReconnect();
     };
   }, [loadFocus]);
 

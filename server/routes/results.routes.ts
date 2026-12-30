@@ -47,6 +47,7 @@ import {
   getCommentById,
   listCommentsForResult,
 } from '../modules/results/comments.service.js';
+import { emitStudentDomainEvent } from '../modules/realtime/liveEvents.js';
 import { autoAddCarryOversForNextYear } from '../modules/academics/academics.service.js';
 import { getStudentGpaReport } from '../modules/gpa/gpa.service.js';
 import { summarizeResitVerifyImpact } from '../modules/gpa/gpaEngine.js';
@@ -519,6 +520,14 @@ export function createResultsRouter(
 
         const detail = await getResultDetail(pool, created.resultId);
         const availability = await getAiAvailabilitySummary(pool, aiEnv);
+        void emitStudentDomainEvent(pool, studentId, 'results:updated', {
+          studentId,
+          resultId: created.resultId,
+          action: 'uploaded',
+        }).catch(() => undefined);
+        void emitStudentDomainEvent(pool, studentId, 'dashboard:updated', {
+          studentId,
+        }).catch(() => undefined);
         res.status(201).json({
           result: detail,
           aiFallbackEnabled: availability.available,
@@ -800,6 +809,14 @@ export function createResultsRouter(
       }
 
       const updated = await getResultDetail(pool, existing.id);
+      void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+        studentId: existing.studentId,
+        resultId: existing.id,
+        action: 'replaced',
+      }).catch(() => undefined);
+      void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+        studentId: existing.studentId,
+      }).catch(() => undefined);
       res.status(200).json({ result: updated });
     }),
   );
@@ -870,6 +887,11 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'extracted',
+    }).catch(() => undefined);
     res.status(200).json({ result: updated });
   }));
 
@@ -969,6 +991,11 @@ export function createResultsRouter(
       }
 
       const updated = await getResultDetail(pool, existing.id);
+      void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+        studentId: existing.studentId,
+        resultId: existing.id,
+        action: 'extracted',
+      }).catch(() => undefined);
       res.status(200).json({ result: updated, aiExtraction: meta });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI extraction failed.';
@@ -1061,6 +1088,14 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'summary_updated',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
     res.status(200).json({ result: updated });
   }));
 
@@ -1113,6 +1148,15 @@ export function createResultsRouter(
       ipAddress: getClientIp(req),
       userAgent: getUserAgent(req),
     });
+
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: deleted.id,
+      action: 'deleted',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
 
     res.status(200).json({ ok: true });
   }));
@@ -1246,6 +1290,14 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'grades_updated',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
     res.status(200).json({
       result: updated,
       updatedCount: outcome.updatedCount,
@@ -1357,6 +1409,14 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'grades_updated',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
     res.status(201).json({ result: updated, grade: added.grade });
   }));
 
@@ -1484,6 +1544,14 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'grades_updated',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
     res.status(200).json({ result: updated, grade: changed.newValues });
   }));
 
@@ -1557,6 +1625,14 @@ export function createResultsRouter(
     }
 
     const updated = await getResultDetail(pool, existing.id);
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'grades_updated',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
+    }).catch(() => undefined);
     res.status(200).json({ result: updated });
   }));
 
@@ -1693,6 +1769,15 @@ export function createResultsRouter(
       semester: existing.semester,
       verifiedAtIso: updated?.verifiedAt ?? new Date().toISOString(),
       isResit,
+    }).catch(() => undefined);
+
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'verified',
+    }).catch(() => undefined);
+    void emitStudentDomainEvent(pool, existing.studentId, 'dashboard:updated', {
+      studentId: existing.studentId,
     }).catch(() => undefined);
 
     res.status(200).json({
@@ -1842,6 +1927,12 @@ export function createResultsRouter(
       academicYear: existing.academicYear,
       semester: existing.semester,
       body: comment.body,
+    }).catch(() => undefined);
+
+    void emitStudentDomainEvent(pool, existing.studentId, 'results:updated', {
+      studentId: existing.studentId,
+      resultId: existing.id,
+      action: 'comment_added',
     }).catch(() => undefined);
 
     res.status(201).json({ comment });
