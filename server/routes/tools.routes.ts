@@ -5,8 +5,10 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import {
+  extractBearerToken,
   getClientIp,
   getUserAgent,
+  isAllowedCapacitorOrigin,
   requireRole,
   type createAuthMiddleware,
 } from '../middleware/auth.js';
@@ -578,11 +580,19 @@ export function createToolsRouter(
       return;
     }
 
+    const originHeader = req.headers.origin;
+    const clientFlag = req.headers['x-fams-client'];
+    const isCapacitorClient =
+      isAllowedCapacitorOrigin(originHeader) &&
+      (Boolean(extractBearerToken(req)) ||
+        (typeof clientFlag === 'string' && clientFlag.trim().toLowerCase() === 'capacitor'));
+
     const { token, expiresAt } = createToolLaunchToken(
       {
         toolId: detail.id,
         versionId: version.id,
         userId: viewer.id,
+        allowCapacitorParent: isCapacitorClient,
       },
       {
         secret: options.signingSecret,

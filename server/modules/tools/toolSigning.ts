@@ -7,6 +7,7 @@ export interface ToolLaunchTokenPayload {
   versionId: string;
   userId: string;
   exp: number; // epoch ms
+  allowCapacitorParent?: boolean;
 }
 
 function getDefaultSecret(): Buffer {
@@ -33,6 +34,7 @@ export function createToolLaunchToken(
     versionId: payload.versionId,
     userId: payload.userId,
     exp,
+    ...(payload.allowCapacitorParent ? { allowCapacitorParent: true } : {}),
   };
 
   const encodedPayload = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
@@ -99,6 +101,7 @@ export function verifyToolLaunchToken(
       versionId: p.versionId,
       userId: p.userId,
       exp: p.exp,
+      ...(p.allowCapacitorParent === true ? { allowCapacitorParent: true } : {}),
     },
   };
 }
@@ -107,8 +110,15 @@ export function verifyToolLaunchToken(
  * Builds the strict Content-Security-Policy header for every sandboxed tool response.
  * Includes `sandbox allow-scripts allow-downloads allow-modals` (never allow-same-origin),
  * scopes asset loads strictly to the signed path prefix, and blocks all network calls.
+ * When launched from an exact Capacitor origin, allows framing strictly from those app origins.
  */
-export function buildSandboxCspHeader(sandboxPrefixUrl: string): string {
+export function buildSandboxCspHeader(
+  sandboxPrefixUrl: string,
+  options: { allowCapacitorParent?: boolean } = {},
+): string {
+  const frameAncestors = options.allowCapacitorParent
+    ? "frame-ancestors 'self' https://localhost capacitor://localhost"
+    : "frame-ancestors 'self'";
   return [
     'sandbox allow-scripts allow-downloads allow-modals',
     "default-src 'none'",
@@ -122,7 +132,7 @@ export function buildSandboxCspHeader(sandboxPrefixUrl: string): string {
     "form-action 'none'",
     "base-uri 'none'",
     "object-src 'none'",
-    "frame-ancestors 'self'",
+    frameAncestors,
   ].join('; ');
 }
 

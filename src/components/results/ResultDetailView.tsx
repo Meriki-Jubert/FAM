@@ -17,7 +17,9 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { apiFetchBlob, downloadBlob } from '../../lib/files';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
+import { isNativePlatform } from '../../lib/platform';
 import type {
   AcademicResultDetail,
   ExtractedCourseRow,
@@ -50,6 +52,9 @@ export function ResultDetailView({
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [nativePdfBusy, setNativePdfBusy] = useState<'open' | 'download' | null>(null);
+  const [nativePdfError, setNativePdfError] = useState<string | null>(null);
+  const isNative = isNativePlatform();
 
   // Grade form state
   const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
@@ -823,6 +828,30 @@ export function ResultDetailView({
   const pdfDownloadUrl = activeDoc
     ? `/api/results/${result.id}/documents/${activeDoc.id}/pdf?download=1`
     : null;
+
+  const handleNativePdfAction = async (mode: 'open' | 'download') => {
+    const targetUrl = mode === 'open' ? pdfInlineUrl : pdfDownloadUrl;
+    if (!targetUrl || !activeDoc) return;
+    setNativePdfBusy(mode);
+    setNativePdfError(null);
+    try {
+      const { blob, filename: serverFilename } = await apiFetchBlob(targetUrl, { method: 'GET' });
+      const filename = serverFilename || activeDoc.originalFilename || 'result.pdf';
+      const saved = await downloadBlob(blob, filename, 'application/pdf', {
+        openAfterSave: mode === 'open',
+        saveToDocuments: mode === 'download',
+        preferShare: mode === 'download',
+        title: filename,
+      });
+      if (mode === 'download' && saved.locationLabel) {
+        setFeedback(`Saved ${filename} to ${saved.locationLabel}.`);
+      }
+    } catch (err) {
+      setNativePdfError(err instanceof Error ? err.message : 'Unable to load the PDF document.');
+    } finally {
+      setNativePdfBusy(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -1712,34 +1741,106 @@ export function ResultDetailView({
               </div>
               {pdfInlineUrl && pdfDownloadUrl && (
                 <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={pdfInlineUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    Open
-                  </a>
-                  <a
-                    href={pdfDownloadUrl}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3 text-xs font-medium text-white hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    Download
-                  </a>
+                  {isNative ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={nativePdfBusy !== null}
+                        onClick={() => void handleNativePdfAction('open')}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        {nativePdfBusy === 'open' ? 'Opening...' : 'Open'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={nativePdfBusy !== null}
+                        onClick={() => void handleNativePdfAction('download')}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3 text-xs font-medium text-white hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        {nativePdfBusy === 'download' ? 'Saving...' : 'Download'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <a
+                        href={pdfInlineUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        Open
+                      </a>
+                      <a
+                        href={pdfDownloadUrl}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0F2942] px-3 text-xs font-medium text-white hover:bg-[#173a5d] dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        Download
+                      </a>
+                    </>
+                  )}
                 </div>
               )}
             </div>
 
-            {pdfInlineUrl ? (
-              <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
-                <iframe
-                  title={activeDoc?.originalFilename ?? 'Result PDF'}
-                  src={pdfInlineUrl}
-                  className="h-[420px] w-full sm:h-[520px]"
-                />
+            {nativePdfError && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{nativePdfError}</span>
               </div>
+            )}
+
+            {pdfInlineUrl ? (
+              isNative && activeDoc ? (
+                <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0F2942]/10 text-[#0F2942] dark:bg-blue-500/15 dark:text-blue-400">
+                    <FileText className="h-6 w-6" aria-hidden="true" />
+                  </div>
+                  <p className="mt-3 max-w-xs break-all text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {activeDoc.originalFilename}
+                  </p>
+                  <p className="mt-1 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {formatFileSize(activeDoc.fileSizeBytes)} · {formatTimestamp(activeDoc.uploadedAt)}
+                  </p>
+                  <p className="mt-2 max-w-sm text-xs text-slate-600 dark:text-slate-400">
+                    Open this official result slip securely in your phone&apos;s PDF viewer, or save a copy to your device.
+                  </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={nativePdfBusy !== null}
+                      onClick={() => void handleNativePdfAction('open')}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0F2942] px-4 text-sm font-medium text-white hover:bg-[#173a5d] disabled:opacity-60 dark:bg-blue-500 dark:text-slate-950 dark:hover:bg-blue-400"
+                    >
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                      {nativePdfBusy === 'open' ? 'Opening PDF...' : 'Open in PDF viewer'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={nativePdfBusy !== null}
+                      onClick={() => void handleNativePdfAction('download')}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                      {nativePdfBusy === 'download' ? 'Saving...' : 'Save / Share PDF'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
+                  <iframe
+                    title={activeDoc?.originalFilename ?? 'Result PDF'}
+                    src={pdfInlineUrl}
+                    className="h-[420px] w-full sm:h-[520px]"
+                  />
+                </div>
+              )
             ) : (
               <div className="mt-4 rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 No PDF document available.

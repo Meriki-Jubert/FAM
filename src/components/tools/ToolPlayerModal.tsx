@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { resolveApiUrl } from '../../lib/platform';
 import type { ToolLaunchResponse, ToolSummaryDTO } from '../../types';
 
 const MAX_KEYS = 100;
@@ -431,18 +432,23 @@ export function ToolPlayerModal({
         </div>
       )}
 
-      {/* Strictly sandboxed iframe: allow-scripts and allow-downloads only — never allow-same-origin */}
+      {/* Strictly sandboxed iframe: allow-scripts, allow-downloads, and allow-modals only — never allow-same-origin */}
       <div className="relative flex-1 bg-white">
-        <iframe
-          key={launch.launchUrl}
-          ref={iframeRef}
-          title={tool.name}
-          src={launch.launchUrl}
-          sandbox="allow-scripts allow-downloads allow-modals"
-          referrerPolicy="no-referrer"
-          allow=""
-          className="h-full w-full border-0 bg-white"
-        />
+        {(() => {
+          const resolvedLaunchUrl = resolveApiUrl(launch.launchUrl);
+          return (
+            <iframe
+              key={resolvedLaunchUrl}
+              ref={iframeRef}
+              title={tool.name}
+              src={resolvedLaunchUrl}
+              sandbox="allow-scripts allow-downloads allow-modals"
+              referrerPolicy="no-referrer"
+              allow=""
+              className="h-full w-full border-0 bg-white"
+            />
+          );
+        })()}
       </div>
     </div>
   );

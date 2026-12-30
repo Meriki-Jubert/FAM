@@ -5,10 +5,13 @@
     "": {
       "name": "react-example",
       "dependencies": {
+        "@capacitor-community/file-opener": "8.0.1",
         "@capacitor/app": "^8.1.3",
         "@capacitor/core": "^8.7.2",
+        "@capacitor/filesystem": "8.1.7",
         "@capacitor/network": "^8.0.2",
         "@capacitor/preferences": "^8.0.2",
+        "@capacitor/share": "8.0.4",
         "@capacitor/status-bar": "^8.0.6",
         "@fontsource/jetbrains-mono": "^5.3.1",
         "@fontsource/plus-jakarta-sans": "^5.3.1",
@@ -234,6 +237,8 @@
 
     "@babel/types": ["@babel/types@7.29.20", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.20", "@babel/helper-validator-identifier": "^7.29.20" } }, "sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg=="],
 
+    "@capacitor-community/file-opener": ["@capacitor-community/file-opener@8.0.1", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-kiPybhOlDUMmt5LLsulxLZC/j4gHcPuvKsdbCZTDsQTShGc2G5SNqalYSJUFUfNYl3gQSF7jnNPRlfD5JnSeaw=="],
+
     "@capacitor/android": ["@capacitor/android@8.7.2", "", { "peerDependencies": { "@capacitor/core": "^8.7.0" } }, "sha512-X9ZGpz7UFBwJUHpQngEX7dVn1fcrjW/ZQ4nuLl61j74hVc4Yp9xuXhSgmgoizPC0AdUMXnA7gVqbw+lRehBLAA=="],
 
     "@capacitor/app": ["@capacitor/app@8.1.3", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-l7s3dQeu2ot0c5elG8x9XROWt7fZbi7QumvrZTnh38h/4mdy3ZweLbi9V7gwH8EgkpzFd6iWrwXW5pFUrS+r1Q=="],
@@ -242,11 +247,17 @@
 
     "@capacitor/core": ["@capacitor/core@8.7.2", "", { "dependencies": { "tslib": "^2.1.0" } }, "sha512-0cVoop+A1cvGwkKUnZRAeqUHgNXXkwFfYTNQR+51Ar037+2M4GOq0dCeLOL7iqRHABogwsBaVDoMpJIn1knJHw=="],
 
+    "@capacitor/filesystem": ["@capacitor/filesystem@8.1.7", "", { "dependencies": { "@capacitor/synapse": "^1.0.4" }, "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-q4rSNp6Y1SarjMhBbDtbVT+HAeOQgJmBoXoA82E6dOaQ9K60yGp61nUy4UlVWm8PJmLUCcMNrzOZIOPR+ebpNg=="],
+
     "@capacitor/network": ["@capacitor/network@8.0.2", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-NFnZOfrAMt7q5cjTzlix6yzPdxFj6Hjear8d9INKlU8UB6Z2Cup5ZVfysr7sOeDuimMMwxbNb96XpVEqnDLPpw=="],
 
     "@capacitor/preferences": ["@capacitor/preferences@8.0.2", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-TPiMX0llV0buzwFXfEW/fZv1qxJY5fuqWBuJ/wGXOz8uszfjzMSSB9JK1H+QGJdBB1exrr1Xnez2CpC7g9+F0g=="],
 
+    "@capacitor/share": ["@capacitor/share@8.0.4", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-ylDnqKDdCPI/1oOVPDw9kXC513L86GpW14JIx1MZHpM8uQdNWEVL+POSd9CyySgeUuDBPDHO/8tFJVC73rKHDQ=="],
+
     "@capacitor/status-bar": ["@capacitor/status-bar@8.0.6", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-o3DIvCAwwcxgA5Snz89ku/obkxbD5upcSfExv2WKevEdFLRq13ewmgXjsQz7yeAkUgHjAvnROfjSmVaO/I+EKQ=="],
+
+    "@capacitor/synapse": ["@capacitor/synapse@1.0.4", "", {}, "sha512-/C1FUo8/OkKuAT4nCIu/34ny9siNHr9qtFezu4kxm6GY1wNFxrCFWjfYx5C1tUhVGz3fxBABegupkpjXvjCHrw=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 

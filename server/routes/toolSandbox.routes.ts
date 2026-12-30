@@ -94,12 +94,16 @@ export function createToolSandboxRouter(
       return;
     }
 
+    const allowCapacitorParent = verification.payload.allowCapacitorParent === true;
     const sandboxPrefix = getSafeSandboxPrefix(req, token);
-    const csp = buildSandboxCspHeader(sandboxPrefix);
+    const csp = buildSandboxCspHeader(sandboxPrefix, { allowCapacitorParent });
     const { mime, inlineAllowed } = getSafeToolMimeType(requestedPath);
 
     res.setHeader('Content-Security-Policy', csp);
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    // Keep X-Frame-Options: SAMEORIGIN for web launches; Capacitor launches pin frame-ancestors to exact app origins.
+    if (!allowCapacitorParent) {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cache-Control', 'private, no-store');

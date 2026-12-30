@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { apiFetchBlob, downloadBlob } from '../../lib/files';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
 import type {
   BackupArchiveDTO,
@@ -56,29 +57,6 @@ function sourceStyle(source: BackupArchiveDTO['source']): string {
 
 function formatLabel(format: BackupInspectResultDTO['format']): string {
   return format === 'fams_json' ? 'FAMS Full Snapshot' : 'Scheduled pg_dump SQL';
-}
-
-async function parseErrorFromResponse(res: Response): Promise<string> {
-  try {
-    const data = (await res.json()) as { error?: string };
-    if (typeof data.error === 'string' && data.error.trim() !== '') {
-      return data.error;
-    }
-  } catch {
-    // Non-JSON error body
-  }
-  return `Request failed with status ${res.status}.`;
-}
-
-function triggerBrowserDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function BackupPanel({ onDataChanged }: BackupPanelProps) {
@@ -166,21 +144,20 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
     setExporting(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/admin/backups/export', {
+      const { blob, filename: serverFilename } = await apiFetchBlob('/api/admin/backups/export', {
         method: 'POST',
-        credentials: 'same-origin',
       });
-      if (!res.ok) {
-        throw new Error(await parseErrorFromResponse(res));
-      }
-      const disposition = res.headers.get('content-disposition') ?? '';
-      const match = /filename="([^"]+)"/.exec(disposition);
-      const filename = match?.[1] ?? `fams_backup_export.tar.gz`;
-      const blob = await res.blob();
-      triggerBrowserDownload(blob, filename);
+      const filename = serverFilename ?? 'fams_backup_export.tar.gz';
+      const saved = await downloadBlob(blob, filename, 'application/gzip', {
+        saveToDocuments: true,
+        preferShare: true,
+        title: filename,
+      });
       setFeedback({
         kind: 'success',
-        message: `Exported ${filename} (${formatFileSize(blob.size)}) directly to your device.`,
+        message: saved.locationLabel
+          ? `Exported ${filename} (${formatFileSize(blob.size)}) to ${saved.locationLabel}.`
+          : `Exported ${filename} (${formatFileSize(blob.size)}) directly to your device.`,
       });
     } catch (err) {
       setFeedback({
@@ -196,15 +173,21 @@ export function BackupPanel({ onDataChanged }: BackupPanelProps) {
     setDownloadingName(filename);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
-        method: 'GET',
-        credentials: 'same-origin',
+      const { blob } = await apiFetchBlob(
+        `/api/admin/backups/${encodeURIComponent(filename)}/download`,
+        { method: 'GET' },
+      );
+      const saved = await downloadBlob(blob, filename, 'application/gzip', {
+        saveToDocuments: true,
+        preferShare: true,
+        title: filename,
       });
-      if (!res.ok) {
-        throw new Error(await parseErrorFromResponse(res));
+      if (saved.locationLabel) {
+        setFeedback({
+          kind: 'success',
+          message: `Saved ${filename} (${formatFileSize(blob.size)}) to ${saved.locationLabel}.`,
+        });
       }
-      const blob = await res.blob();
-      triggerBrowserDownload(blob, filename);
     } catch (err) {
       setFeedback({
         kind: 'error',

@@ -1,4 +1,5 @@
 import type { WrappedCardDTO, WrappedCardTheme } from '../types';
+import { downloadBlob } from './files';
 
 export interface WrappedPalette {
   bgStart: string;
@@ -402,16 +403,14 @@ export async function downloadWrappedCardImage(
   totalCards: number,
 ): Promise<void> {
   const blob = await renderWrappedCardToBlob(card, cardIndex, totalCards);
-  const url = URL.createObjectURL(blob);
-  const safePeriod = card.periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'semester';
+  const safePeriod =
+    card.periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'semester';
   const safeCard = card.id.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `fams-wrapped-${safePeriod}-${safeCard}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await downloadBlob(blob, `fams-wrapped-${safePeriod}-${safeCard}.png`, 'image/png', {
+    saveToDocuments: true,
+    preferShare: true,
+    title: 'FAMS Wrapped Card',
+  });
 }
 
 /**
@@ -589,14 +588,11 @@ export async function downloadWrappedSummaryImage(input: {
   cards: WrappedCardDTO[];
 }): Promise<void> {
   const blob = await renderWrappedSummaryToBlob(input);
-  const url = URL.createObjectURL(blob);
   const safePeriod =
     input.periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'summary';
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `fams-wrapped-${safePeriod}-summary.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await downloadBlob(blob, `fams-wrapped-${safePeriod}-summary.png`, 'image/png', {
+    saveToDocuments: true,
+    preferShare: true,
+    title: input.title,
+  });
 }

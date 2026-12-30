@@ -22,6 +22,15 @@ import {
   setOfflineActiveUser,
   syncPendingOfflineActions,
 } from '../src/lib/offlineSync.ts';
+import {
+  buildSandboxCspHeader,
+  createToolLaunchToken,
+  verifyToolLaunchToken,
+} from '../server/modules/tools/toolSigning.ts';
+import {
+  extractFilenameFromContentDisposition,
+  sanitizeNativeFilename,
+} from '../src/lib/files.ts';
 import { normalizeAndValidateServerUrl } from '../src/lib/platform.ts';
 
 function makeMockRes() {
@@ -257,4 +266,60 @@ test('syncPendingOfflineActions replays FIFO, reconciles offline focus session I
 
   setOfflineActiveUser(null);
   await clearAllOfflineData();
+});
+
+test('extractFilenameFromContentDisposition and sanitizeNativeFilename handle server headers safely', () => {
+  assert.equal(
+    extractFilenameFromContentDisposition('attachment; filename="semester-1-result.pdf"'),
+    'semester-1-result.pdf',
+  );
+  assert.equal(
+    extractFilenameFromContentDisposition("attachment; filename*=UTF-8''My%20Result%20Slip.pdf"),
+    'My Result Slip.pdf',
+  );
+  assert.equal(extractFilenameFromContentDisposition('inline'), null);
+  assert.equal(extractFilenameFromContentDisposition(null), null);
+
+  assert.equal(sanitizeNativeFilename('../../etc/passwd', 'fallback.pdf'), 'passwd');
+  assert.equal(sanitizeNativeFilename('CS101: Result (2025).pdf', 'fallback.pdf'), 'CS101- Result -2025-.pdf');
+  assert.equal(sanitizeNativeFilename('   ', 'result.pdf'), 'result.pdf');
+});
+
+test('sandbox tool tokens keep web frame-ancestors strict and pin Capacitor framing to exact app origins', () => {
+  const secret = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+  const now = 1_700_000_000_000;
+  const prefix = 'https://192.168.1.60:8443/sandbox/t/tok/';
+
+  const webLaunch = createToolLaunchToken(
+    { toolId: 'tool-1', versionId: 'ver-1', userId: 'usr-1' },
+    { secret, ttlSeconds: 60, nowMs: now },
+  );
+  const webVerified = verifyToolLaunchToken(webLaunch.token, { secret, nowMs: now + 1000 });
+  assert.equal(webVerified.ok, true);
+  if (webVerified.ok) {
+    assert.equal(webVerified.payload.allowCapacitorParent, undefined);
+    const webCsp = buildSandboxCspHeader(prefix, {
+      allowCapacitorParent: webVerified.payload.allowCapacitorParent,
+    });
+    assert.match(webCsp, /frame-ancestors 'self'$/);
+    assert.doesNotMatch(webCsp, /allow-same-origin/);
+  }
+
+  const capLaunch = createToolLaunchToken(
+    { toolId: 'tool-1', versionId: 'ver-1', userId: 'usr-1', allowCapacitorParent: true },
+    { secret, ttlSeconds: 60, nowMs: now },
+  );
+  const capVerified = verifyToolLaunchToken(capLaunch.token, { secret, nowMs: now + 1000 });
+  assert.equal(capVerified.ok, true);
+  if (capVerified.ok) {
+    assert.equal(capVerified.payload.allowCapacitorParent, true);
+    const capCsp = buildSandboxCspHeader(prefix, {
+      allowCapacitorParent: capVerified.payload.allowCapacitorParent,
+    });
+    assert.match(capCsp, /frame-ancestors 'self' https:\/\/localhost capacitor:\/\/localhost$/);
+    assert.match(capCsp, /sandbox allow-scripts allow-downloads allow-modals/);
+    assert.doesNotMatch(capCsp, /allow-same-origin/);
+    assert.match(capCsp, /connect-src 'none'/);
+    assert.match(capCsp, /form-action 'none'/);
+  }
 });

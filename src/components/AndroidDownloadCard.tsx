@@ -1,8 +1,9 @@
 import { AlertCircle, Check, Copy, Download, ExternalLink, Smartphone } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { apiRequest, resolveDownloadUrl } from '../lib/api';
+import { apiRequest } from '../lib/api';
+import { apiFetchBlob, downloadBlob } from '../lib/files';
 import { formatFileSize, formatTimestamp } from '../lib/format';
-import { getMobileToken, isNativePlatform } from '../lib/platform';
+import { isNativePlatform } from '../lib/platform';
 import type { AppReleaseDTO } from '../types';
 
 function isSafeGithubHref(url: string | null): url is string {
@@ -54,30 +55,14 @@ export function AndroidDownloadCard() {
     setDownloading(true);
     setError(null);
     try {
-      const headers = new Headers();
-      if (isNative) {
-        headers.set('X-Fams-Client', 'capacitor');
-        const token = getMobileToken();
-        if (token) headers.set('Authorization', `Bearer ${token}`);
-      }
-      const res = await fetch(resolveDownloadUrl(release.downloadUrl), {
-        headers,
-        credentials: isNative ? 'omit' : 'same-origin',
-      });
-      if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(payload?.error ?? `Download failed with status ${res.status}.`);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
+      const { blob } = await apiFetchBlob(release.downloadUrl, { method: 'GET' });
       const safeVer = release.versionName.replace(/[^a-zA-Z0-9._-]+/g, '-');
-      link.download = `FAMS-${safeVer || 'android'}.apk`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      const apkName = `FAMS-${safeVer || 'android'}.apk`;
+      await downloadBlob(blob, apkName, 'application/vnd.android.package-archive', {
+        openAfterSave: true,
+        saveToDocuments: true,
+        title: apkName,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to download the Android APK.');
     } finally {
