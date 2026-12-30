@@ -165,21 +165,22 @@ jobs:
           content = content.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
 
           if (process.env.IS_SIGNED === 'true' && !content.includes('signingConfigs {')) {
-            const signingBlock = `
-    signingConfigs {
-        release {
-            storeFile file('fams-release.jks')
-            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
-            keyAlias System.getenv('ANDROID_KEY_ALIAS')
-            keyPassword System.getenv('ANDROID_KEY_PASSWORD')
-        }
-    }
-`;
+            const signingBlock = [
+              '',
+              '    signingConfigs {',
+              '        release {',
+              "            storeFile file('fams-release.jks')",
+              "            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')",
+              "            keyAlias System.getenv('ANDROID_KEY_ALIAS')",
+              "            keyPassword System.getenv('ANDROID_KEY_PASSWORD')",
+              '        }',
+              '    }',
+              '',
+            ].join('\n');
             const releaseBlockRe = /(buildTypes\s*\{[\s\S]*?\brelease\s*\{)/;
             if (!releaseBlockRe.test(content)) {
               throw new Error('Could not locate buildTypes.release block in android/app/build.gradle');
             }
-            // Attach signingConfig to buildTypes.release BEFORE inserting signingConfigs.release
             content = content.replace(
               releaseBlockRe,
               `$1\n            signingConfig signingConfigs.release`,
