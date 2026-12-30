@@ -44,6 +44,8 @@ export interface PlannerSettingsDTO extends Required<PlannerSettingsInput> {
 
 export interface PlannerCheckinDTO extends PlannerCheckinInput {
   dayType: DayType;
+  returnTimeSource?: 'manual' | 'auto';
+  autoDetectedAt?: string | null;
   updatedAt: string | null;
 }
 
@@ -323,9 +325,12 @@ export async function getPlannerCheckin(
     return_time: string | null;
     energy: EnergyLevel;
     heavy_day: boolean;
+    return_time_source: 'manual' | 'auto' | null;
+    auto_detected_at: Date | null;
     updated_at: Date;
   }>(
-    `SELECT plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at
+    `SELECT plan_date, day_type, is_school_day, return_time, energy, heavy_day,
+            return_time_source, auto_detected_at, updated_at
      FROM planner_checkins
      WHERE student_id = $1 AND plan_date = $2::date`,
     [studentId, planDate],
@@ -345,6 +350,8 @@ export async function getPlannerCheckin(
     returnTime: row.return_time ? row.return_time.trim() : null,
     energy: row.energy,
     heavyDay: row.heavy_day,
+    returnTimeSource: row.return_time_source === 'auto' ? 'auto' : 'manual',
+    autoDetectedAt: row.auto_detected_at ? row.auto_detected_at.toISOString() : null,
     updatedAt: row.updated_at.toISOString(),
   };
 }
@@ -353,9 +360,12 @@ export async function upsertPlannerCheckin(
   pool: pg.Pool,
   studentId: string,
   input: PlannerCheckinInput,
+  options?: { source?: 'manual' | 'auto'; autoDetectedAtIso?: string | null },
 ): Promise<PlannerCheckinDTO> {
   const dayType = inferDayType(input);
   const isSchoolDay = dayType === 'school_day';
+  const source: 'manual' | 'auto' = options?.source === 'auto' ? 'auto' : 'manual';
+  const autoDetectedAt = source === 'auto' ? (options?.autoDetectedAtIso ?? new Date().toISOString()) : null;
   const res = await pool.query<{
     plan_date: Date | string;
     day_type: DayType | null;
@@ -363,19 +373,25 @@ export async function upsertPlannerCheckin(
     return_time: string | null;
     energy: EnergyLevel;
     heavy_day: boolean;
+    return_time_source: 'manual' | 'auto' | null;
+    auto_detected_at: Date | null;
     updated_at: Date;
   }>(
     `INSERT INTO planner_checkins (
-       student_id, plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at
-     ) VALUES ($1, $2::date, $3, $4, $5, $6, $7, NOW())
+       student_id, plan_date, day_type, is_school_day, return_time, energy, heavy_day,
+       return_time_source, auto_detected_at, updated_at
+     ) VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, NOW())
      ON CONFLICT (student_id, plan_date) DO UPDATE
      SET day_type = EXCLUDED.day_type,
          is_school_day = EXCLUDED.is_school_day,
          return_time = EXCLUDED.return_time,
          energy = EXCLUDED.energy,
          heavy_day = EXCLUDED.heavy_day,
+         return_time_source = EXCLUDED.return_time_source,
+         auto_detected_at = EXCLUDED.auto_detected_at,
          updated_at = NOW()
-     RETURNING plan_date, day_type, is_school_day, return_time, energy, heavy_day, updated_at`,
+     RETURNING plan_date, day_type, is_school_day, return_time, energy, heavy_day,
+               return_time_source, auto_detected_at, updated_at`,
     [
       studentId,
       input.planDate,
@@ -384,6 +400,8 @@ export async function upsertPlannerCheckin(
       isSchoolDay ? input.returnTime : null,
       input.energy,
       input.heavyDay,
+      source,
+      autoDetectedAt,
     ],
   );
   const row = res.rows[0];
@@ -400,6 +418,8 @@ export async function upsertPlannerCheckin(
     returnTime: row.return_time ? row.return_time.trim() : null,
     energy: row.energy,
     heavyDay: row.heavy_day,
+    returnTimeSource: row.return_time_source === 'auto' ? 'auto' : 'manual',
+    autoDetectedAt: row.auto_detected_at ? row.auto_detected_at.toISOString() : null,
     updatedAt: row.updated_at.toISOString(),
   };
 }

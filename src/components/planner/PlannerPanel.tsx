@@ -23,8 +23,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { syncNativeStudyAlarmsFromServer } from '../../lib/androidNotifications';
 import { formatTimestamp } from '../../lib/format';
 import { setCachedEntry } from '../../lib/offlineStore';
+import { isNativeAndroid } from '../../lib/platform';
 import {
   cachedApiGet,
   isNetworkOrOfflineError,
@@ -280,6 +282,12 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
     });
     return () => unsubscribeSync();
   }, [loadPlanner]);
+
+  // Keep Android study alarms synced with today's and tomorrow's plan (no-op on web)
+  useEffect(() => {
+    if (currentUser.role !== 'student' || !studentView) return;
+    void syncNativeStudyAlarmsFromServer();
+  }, [currentUser.role, studentView?.plan?.generatedAt, studentView?.plan?.items, studentView?.settings?.updatedAt]);
 
   const persistLocalPlannerCache = async (nextStudentView: StudentPlannerViewDTO) => {
     const yearScope = getActiveViewYear() ?? 'current';
@@ -1323,13 +1331,20 @@ export function PlannerPanel({ currentUser, onOpenFocus, onOpenQuiz }: PlannerPa
                   {isSchoolDay ? 'Return time home' : 'Study target'}
                 </label>
                 {isSchoolDay ? (
-                  <input
-                    id="checkin-return-time"
-                    type="time"
-                    value={returnTime}
-                    onChange={(e) => setReturnTime(e.target.value)}
-                    className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
+                  <>
+                    <input
+                      id="checkin-return-time"
+                      type="time"
+                      value={returnTime}
+                      onChange={(e) => setReturnTime(e.target.value)}
+                      className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    />
+                    {isNativeAndroid() && studentView?.checkin?.returnTimeSource === 'auto' && (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Auto-filled when you got home · edit anytime
+                      </p>
+                    )}
+                  </>
                 ) : (
                   <p className="mt-1.5 flex min-h-[44px] items-center rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400">
                     {dayType === 'holiday'

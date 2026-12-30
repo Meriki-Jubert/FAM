@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError, apiRequest } from '../../lib/api';
+import { consumePendingNotificationStudentId } from '../../lib/androidNotifications';
 import { cachedApiGet } from '../../lib/offlineSync';
 import { formatFileSize, formatTimestamp } from '../../lib/format';
 import type {
@@ -46,7 +47,9 @@ export function ResultsPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
-  const [studentFilter, setStudentFilter] = useState('all');
+  const [studentFilter, setStudentFilter] = useState(() =>
+    currentUser.role !== 'student' ? consumePendingNotificationStudentId() ?? 'all' : 'all',
+  );
   const [yearFilter, setYearFilter] = useState('all');
   const [semesterFilter, setSemesterFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ResultStatus>('all');

@@ -53,6 +53,17 @@ import { ToolsPanel } from './components/tools/ToolsPanel';
 import { WrappedPanel } from './components/wrapped/WrappedPanel';
 import { useTheme } from './hooks/useTheme';
 import { ApiError, apiRequest } from './lib/api';
+import {
+  clearAllNativeNotifications,
+  configureNativeNotificationsAuth,
+  consumePendingNativeNavigation,
+  listenToNativeNotificationTaps,
+  setPendingNotificationStudentId,
+  syncNativeStudyAlarmsFromServer,
+  triggerNativeNotificationSync,
+  type NativeNavigationPayload,
+  type NotificationTargetTab,
+} from './lib/androidNotifications';
 import { formatRoleLabel } from './lib/format';
 import {
   cachedApiGet,
@@ -305,6 +316,13 @@ export default function App() {
       setOfflineActiveUser(user.id);
       void loadDashboard();
       void loadSelectableYears();
+      if (nativeMode) {
+        void configureNativeNotificationsAuth(user.id, user.role);
+        void triggerNativeNotificationSync();
+        if (user.role === 'student') {
+          void syncNativeStudyAlarmsFromServer();
+        }
+      }
     } else {
       setDashboardData(null);
       setActiveViewYear(null);
@@ -313,7 +331,40 @@ export default function App() {
         setOfflineActiveUser(null);
       }
     }
-  }, [user, loadDashboard, loadSelectableYears]);
+  }, [user, nativeMode, loadDashboard, loadSelectableYears]);
+
+  // Handle Android notification tap deep-links & actions (only inside native app)
+  useEffect(() => {
+    if (!nativeMode || !user || user.mustChangePassword) return;
+    const applyNav = (payload: NativeNavigationPayload | null) => {
+      if (!payload) return;
+      if (payload.studentId) {
+        setPendingNotificationStudentId(payload.studentId);
+      }
+      if (payload.targetTab) {
+        setActiveTab(payload.targetTab as AppTab);
+      }
+      if (payload.action === 'start_timer') {
+        setActiveTab('focus');
+      } else if (payload.action === 'skip_block') {
+        setActiveTab('planner');
+      }
+    };
+
+    void consumePendingNativeNavigation().then(applyNav);
+    let removeListener: (() => void) | null = null;
+    void listenToNativeNotificationTaps(applyNav).then((unsub) => {
+      removeListener = unsub;
+    });
+    const onOnline = () => {
+      void triggerNativeNotificationSync();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      removeListener?.();
+      window.removeEventListener('online', onOnline);
+    };
+  }, [nativeMode, user]);
 
   useEffect(() => {
     setActiveViewYear(isPastYearView ? selectedViewYear : null);
@@ -365,6 +416,7 @@ export default function App() {
       // Clear local auth state even if session already expired
     }
     if (nativeMode) {
+      await clearAllNativeNotifications();
       await setMobileToken(null);
     }
     if (previousUserId) {
@@ -1188,6 +1240,12 @@ export default function App() {
                 onLogout={handleLogout}
                 serverUrl={configuredServerUrl}
                 onChangeServer={nativeMode ? () => setShowServerSetup(true) : undefined}
+                onNavigateNotification={(tab: NotificationTargetTab, studentId?: string | null) => {
+                  if (studentId) {
+                    setPendingNotificationStudentId(studentId);
+                  }
+                  setActiveTab(tab as AppTab);
+                }}
               />
             )}
           </main>

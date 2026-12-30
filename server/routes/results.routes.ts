@@ -32,6 +32,12 @@ import {
   validatePdfBuffer,
 } from '../modules/results/pdfValidation.js';
 import {
+  notifyAppComment,
+  notifyAppNewResult,
+  notifyAppResultEditedAfterVerify,
+  notifyAppVerifiedResult,
+} from '../modules/notifications/appNotifications.service.js';
+import {
   notifyOnComment,
   notifyOnNewResult,
   notifyOnVerifiedResult,
@@ -503,6 +509,13 @@ export function createResultsRouter(
         }).catch((err) => {
           console.error('New result notification error:', err instanceof Error ? err.message : String(err));
         });
+        void notifyAppNewResult(pool, {
+          resultId: created.resultId,
+          studentId,
+          studentName: req.auth!.user.displayName,
+          academicYear: metaCheck.data.academicYear,
+          semester: metaCheck.data.semester,
+        }).catch(() => undefined);
 
         const detail = await getResultDetail(pool, created.resultId);
         const availability = await getAiAvailabilitySummary(pool, aiEnv);
@@ -1462,6 +1475,12 @@ export function createResultsRouter(
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
       });
+      void notifyAppResultEditedAfterVerify(pool, {
+        resultId: existing.id,
+        studentId: existing.studentId,
+        studentName: existing.studentDisplayName,
+        courseCode: changed.newValues.courseCode,
+      }).catch(() => undefined);
     }
 
     const updated = await getResultDetail(pool, existing.id);
@@ -1666,6 +1685,15 @@ export function createResultsRouter(
     }).catch((err) => {
       console.error('Verify notification error:', err instanceof Error ? err.message : String(err));
     });
+    void notifyAppVerifiedResult(pool, {
+      resultId: existing.id,
+      studentId: existing.studentId,
+      studentName: existing.studentDisplayName,
+      academicYear: existing.academicYear,
+      semester: existing.semester,
+      verifiedAtIso: updated?.verifiedAt ?? new Date().toISOString(),
+      isResit,
+    }).catch(() => undefined);
 
     res.status(200).json({
       result: updated,
@@ -1804,6 +1832,17 @@ export function createResultsRouter(
     }).catch((err) => {
       console.error('Comment notification error:', err instanceof Error ? err.message : String(err));
     });
+    void notifyAppComment(pool, {
+      commentId: comment.id,
+      resultId: existing.id,
+      studentId: existing.studentId,
+      authorUserId: actor.id,
+      authorName: actor.displayName,
+      authorRole: comment.authorRole,
+      academicYear: existing.academicYear,
+      semester: existing.semester,
+      body: comment.body,
+    }).catch(() => undefined);
 
     res.status(201).json({ comment });
   }));

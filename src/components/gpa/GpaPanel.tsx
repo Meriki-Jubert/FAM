@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ApiError, apiRequest } from '../../lib/api';
+import { consumePendingNotificationStudentId } from '../../lib/androidNotifications';
 import { cachedApiGet } from '../../lib/offlineSync';
 import type {
   ResitItem,
@@ -160,7 +161,9 @@ export function GpaPanel({
         setStudents(res.students);
         setReport(res.report);
         if (!isStudent && !sid && res.students.length > 0) {
-          setSelectedStudentId(res.students[0].id);
+          const pendingId = consumePendingNotificationStudentId();
+          const validPending = pendingId && res.students.some((s) => s.id === pendingId);
+          setSelectedStudentId(validPending ? pendingId : res.students[0].id);
         }
         if (res.report && thresholdInput === '') {
           setThresholdInput(String(res.report.weakCourseThreshold));

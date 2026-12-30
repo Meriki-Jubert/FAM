@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { getClientIp, getUserAgent, type createAuthMiddleware } from '../middleware/auth.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
+import { notifyAppRepeatedFailedLogins } from '../modules/notifications/appNotifications.service.js';
 import { verifyPassword } from '../modules/auth/password.js';
 import type { LoginRateLimiter } from '../modules/auth/rateLimit.js';
 import {
@@ -89,6 +90,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         ipAddress: ip,
         userAgent,
       });
+      void notifyAppRepeatedFailedLogins(pool, username).catch(() => undefined);
       res.status(401).json({ error: 'Invalid username or password.', code: 'INVALID_CREDENTIALS' });
       return;
     }
@@ -105,6 +107,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         ipAddress: ip,
         userAgent,
       });
+      void notifyAppRepeatedFailedLogins(pool, username).catch(() => undefined);
       res.status(401).json({ error: 'Invalid username or password.', code: 'INVALID_CREDENTIALS' });
       return;
     }

@@ -20,6 +20,7 @@ import {
   upsertResitStatus,
 } from '../modules/gpa/gpa.service.js';
 import { calculateTargetGpa } from '../modules/gpa/gpaEngine.js';
+import { notifyAppVerifiedResult } from '../modules/notifications/appNotifications.service.js';
 import { notifyOnVerifiedResult } from '../modules/notifications/notifications.service.js';
 import { MAX_PDF_BYTES, validatePdfBuffer } from '../modules/results/pdfValidation.js';
 import type { StorageHandle } from '../modules/results/storage.js';
@@ -401,6 +402,15 @@ export function createGpaRouter(
         }).catch((err) => {
           console.error('Resit verify notification error:', err instanceof Error ? err.message : String(err));
         });
+        void notifyAppVerifiedResult(pool, {
+          resultId: outcome.resultId,
+          studentId: req.auth!.user.id,
+          studentName: req.auth!.user.displayName,
+          academicYear: outcome.academicYear,
+          semester: outcome.semester,
+          verifiedAtIso: outcome.result?.verifiedAt ?? new Date().toISOString(),
+          isResit: true,
+        }).catch(() => undefined);
       }
 
       res.status(201).json({

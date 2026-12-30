@@ -4,8 +4,10 @@ import { formatRoleLabel, formatTimestamp } from '../lib/format';
 import type { ThemeMode, User } from '../types';
 import { AndroidDownloadCard } from './AndroidDownloadCard';
 import { ChangePasswordView } from './ChangePasswordView';
+import { NotificationSettingsCard } from './NotificationSettingsCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeToggle } from './ThemeToggle';
+import type { NotificationTargetTab } from '../lib/androidNotifications';
 
 interface AccountPanelProps {
   user: User;
@@ -15,6 +17,7 @@ interface AccountPanelProps {
   onLogout: () => Promise<void>;
   serverUrl?: string | null;
   onChangeServer?: () => void;
+  onNavigateNotification?: (tab: NotificationTargetTab, studentId?: string | null) => void;
 }
 
 export function AccountPanel({
@@ -25,6 +28,7 @@ export function AccountPanel({
   onLogout,
   serverUrl,
   onChangeServer,
+  onNavigateNotification,
 }: AccountPanelProps) {
   const [showPasswordForm, setShowPasswordForm] = useState(false);
 
@@ -130,6 +134,8 @@ export function AccountPanel({
           </div>
         </section>
       )}
+
+      <NotificationSettingsCard user={user} onNavigate={onNavigateNotification} />
 
       <AndroidDownloadCard />
 

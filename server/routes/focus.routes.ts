@@ -26,6 +26,10 @@ import {
   stopFocusSession,
   upsertFocusGoals,
 } from '../modules/focus/focus.service.js';
+import {
+  notifyAppStudyFinished,
+  notifyAppStudyStarted,
+} from '../modules/notifications/appNotifications.service.js';
 import { canViewerAccessStudent, listStudentsForViewer } from '../modules/users/users.service.js';
 
 const uuidSchema = z.string().uuid();
@@ -264,6 +268,12 @@ export function createFocusRouter(
         ipAddress: getClientIp(req),
         userAgent: getUserAgent(req),
       });
+      void notifyAppStudyStarted(pool, {
+        studentId: req.auth!.user.id,
+        studentName: req.auth!.user.displayName,
+        courseCode: session.courseCode,
+        courseName: session.courseName,
+      }).catch(() => undefined);
       res.status(201).json({ session });
     } catch (err) {
       if (isPgUniqueViolation(err)) {
@@ -384,6 +394,13 @@ export function createFocusRouter(
         userAgent: getUserAgent(req),
       });
     }
+    void notifyAppStudyFinished(pool, {
+      sessionId: result.session.id,
+      studentId: req.auth!.user.id,
+      studentName: req.auth!.user.displayName,
+      courseCode: result.session.courseCode,
+      durationSeconds: result.session.durationSeconds,
+    }).catch(() => undefined);
     res.status(200).json(result);
   }));
 

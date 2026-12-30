@@ -12,6 +12,7 @@ import {
   type createAuthMiddleware,
 } from '../middleware/auth.js';
 import { recordAuditEvent } from '../modules/audit/audit.service.js';
+import { notifyAppReleaseAvailable } from '../modules/notifications/appNotifications.service.js';
 import {
   MAX_APK_UPLOAD_BYTES,
   apkFileExists,
@@ -293,6 +294,13 @@ export function createReleasesRouter(
           userAgent: getUserAgent(req),
         });
 
+        if (release.isActive) {
+          void notifyAppReleaseAvailable(pool, {
+            releaseId: release.id,
+            versionName: release.versionName,
+            versionCode: release.versionCode,
+          }).catch(() => undefined);
+        }
         res.status(201).json({ release });
       } catch (err) {
         if (storedFilename) {
@@ -368,6 +376,13 @@ export function createReleasesRouter(
         userAgent: getUserAgent(req),
       });
 
+      if (updated.isActive && parsed.data.isActive === true) {
+        void notifyAppReleaseAvailable(pool, {
+          releaseId: updated.id,
+          versionName: updated.versionName,
+          versionCode: updated.versionCode,
+        }).catch(() => undefined);
+      }
       res.status(200).json({ release: updated });
     } catch (err) {
       res.status(400).json({
