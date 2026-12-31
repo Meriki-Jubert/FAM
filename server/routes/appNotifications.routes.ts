@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { requireRole, type createAuthMiddleware } from '../middleware/auth.js';
 import type { AiEnvConfig } from '../modules/ai/aiService.js';
-import { getDoualaClockParts, isValidHhmm } from '../modules/notifications/appNotificationRules.js';
+import { getDoualaClockParts, isValidHhmm, normalizeHhmm } from '../modules/notifications/appNotificationRules.js';
 import { resolveAutoReturnApplyPlan } from '../modules/notifications/autoReturnRules.js';
 import {
   ackAppNotifications,
@@ -21,7 +21,10 @@ import {
 } from '../modules/planner/planner.service.js';
 import { emitStudentDomainEvent } from '../modules/realtime/liveEvents.js';
 
-const hhmmSchema = z.string().refine(isValidHhmm, 'Time must be formatted as HH:MM.');
+const hhmmSchema = z
+  .string()
+  .transform((value) => normalizeHhmm(value) ?? value.trim())
+  .refine(isValidHhmm, 'Time must be formatted as HH:MM.');
 
 const updatePrefsSchema = z.object({
   studyAlarmsEnabled: z.boolean().optional(),
