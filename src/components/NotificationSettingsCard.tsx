@@ -11,7 +11,7 @@ import {
   Volume2,
   Wifi,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAppNotificationFeed,
   fetchAppNotificationPreferences,
@@ -30,6 +30,7 @@ import {
   type NativeNotificationStatus,
   type NotificationTargetTab,
 } from '../lib/androidNotifications';
+import { ApiError } from '../lib/api';
 import { formatTimestamp } from '../lib/format';
 import { subscribeLiveEvent, subscribeLiveReconnect } from '../lib/liveEvents';
 import { isNativeAndroid } from '../lib/platform';
@@ -57,6 +58,44 @@ const DEFAULT_PREFS: AppNotificationPreferences = {
   updatedAt: null,
 };
 
+function normalizeClientHhmm(value: string): string | null {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  const sec = m[3] !== undefined ? Number(m[3]) : 0;
+  if (h < 0 || h > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+function describeSettingsError(err: unknown, action: 'load' | 'save'): string {
+  if (err instanceof ApiError) {
+    if (err.status === 404) {
+      return 'Your FAMS home server does not have Android notification settings yet (HTTP 404). Update and rebuild your Docker server container to match this app.';
+    }
+    if (err.status === 401) {
+      return 'Your session expired. Sign out and sign back in to update notification settings.';
+    }
+    if (err.status === 0) {
+      return action === 'load'
+        ? 'Could not reach your FAMS server to load settings. Connect to home Wi-Fi and tap Sync now.'
+        : 'Could not reach your FAMS server to save settings. Try again on home Wi-Fi.';
+    }
+    if (err.status >= 500) {
+      return `Server error while trying to ${action} settings (HTTP ${err.status}). Check the FAMS server logs and database migrations.`;
+    }
+    return err.message;
+  }
+  return action === 'load'
+    ? 'Could not load notification settings from the server.'
+    : 'Could not save settings right now. Try again on home Wi-Fi.';
+}
+
+type NoticeState = {
+  tone: 'success' | 'error' | 'info';
+  text: string;
+};
+
 /**
  * Android-app-only notification settings, permission guide, battery help,
  * optional Instant Mode, and overflow inbox (so alerts beyond 5/day are kept).
@@ -65,26 +104,63 @@ const DEFAULT_PREFS: AppNotificationPreferences = {
 export function NotificationSettingsCard({ user, onNavigate }: NotificationSettingsCardProps) {
   const [nativeStatus, setNativeStatus] = useState<NativeNotificationStatus | null>(null);
   const [prefs, setPrefs] = useState<AppNotificationPreferences>(DEFAULT_PREFS);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [quietStartDraft, setQuietStartDraft] = useState(DEFAULT_PREFS.quietStart);
+  const [quietEndDraft, setQuietEndDraft] = useState(DEFAULT_PREFS.quietEnd);
   const [inbox, setInbox] = useState<AppNotificationFeedItem[]>([]);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [dailyUsed, setDailyUsed] = useState(0);
   const [dailyLimit, setDailyLimit] = useState(5);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingSaves, setPendingSaves] = useState(0);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
   const [showInbox, setShowInbox] = useState(false);
+
+  const latestPrefsRef = useRef<AppNotificationPreferences>(DEFAULT_PREFS);
+  const mutationSeqRef = useRef(0);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setQuietStartDraft(prefs.quietStart);
+    setQuietEndDraft(prefs.quietEnd);
+  }, [prefs.quietStart, prefs.quietEnd]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    const seqAtStart = mutationSeqRef.current;
     try {
-      const [status, serverPrefs, feed] = await Promise.all([
+      const [status, prefsResult, feed] = await Promise.all([
         getNativeNotificationStatus(),
-        fetchAppNotificationPreferences().catch(() => DEFAULT_PREFS),
+        fetchAppNotificationPreferences()
+          .then((data) => ({ ok: true as const, data }))
+          .catch((err: unknown) => ({ ok: false as const, err })),
         fetchAppNotificationFeed().catch(() => null),
       ]);
+      if (!mountedRef.current) return;
+
       setNativeStatus(status);
-      setPrefs(serverPrefs);
-      await pushNativeNotificationPreferences(serverPrefs);
+      if (prefsResult.ok) {
+        setLoadError(null);
+        setPrefsLoaded(true);
+        // Never let a background refresh overwrite a newer local edit still in flight
+        if (seqAtStart === mutationSeqRef.current) {
+          latestPrefsRef.current = prefsResult.data;
+          setPrefs(prefsResult.data);
+          await pushNativeNotificationPreferences(prefsResult.data);
+        }
+      } else {
+        setLoadError(describeSettingsError(prefsResult.err, 'load'));
+      }
+
       if (feed) {
         setInbox(feed.items);
         setLastSyncAt(feed.lastSyncAt || status?.lastSyncAt || null);
@@ -94,7 +170,9 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
         setLastSyncAt(status.lastSyncAt);
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -117,43 +195,74 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
     return null;
   }
 
-  const updatePref = async (patch: Partial<Omit<AppNotificationPreferences, 'updatedAt'>>) => {
-    setSaving(true);
-    setNotice(null);
-    const optimistic = { ...prefs, ...patch };
+  const saving = pendingSaves > 0;
+
+  const updatePref = (patch: Partial<Omit<AppNotificationPreferences, 'updatedAt'>>) => {
+    const mySeq = ++mutationSeqRef.current;
+    const prevSnapshot = latestPrefsRef.current;
+    const optimistic: AppNotificationPreferences = { ...prevSnapshot, ...patch };
+    latestPrefsRef.current = optimistic;
     setPrefs(optimistic);
-    try {
-      const saved = await saveAppNotificationPreferences(patch);
-      setPrefs(saved);
-      setNotice('Notification settings saved.');
-    } catch {
-      setPrefs(prefs);
-      setNotice('Could not save settings right now. Try again on home Wi-Fi.');
-    } finally {
-      setSaving(false);
-    }
+    setNotice(null);
+    setPendingSaves((count) => count + 1);
+
+    saveQueueRef.current = saveQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          const saved = await saveAppNotificationPreferences(patch);
+          if (!mountedRef.current) return;
+          setLoadError(null);
+          setPrefsLoaded(true);
+          if (mutationSeqRef.current === mySeq) {
+            latestPrefsRef.current = saved;
+            setPrefs(saved);
+          } else {
+            // Preserve newer queued edits while adopting server updatedAt
+            latestPrefsRef.current = { ...latestPrefsRef.current, updatedAt: saved.updatedAt };
+          }
+          setNotice({ tone: 'success', text: 'Notification settings saved.' });
+        } catch (err) {
+          if (!mountedRef.current) return;
+          const patchKeys = Object.keys(patch) as Array<keyof typeof patch>;
+          const rolledBack = { ...latestPrefsRef.current };
+          for (const key of patchKeys) {
+            if (mutationSeqRef.current === mySeq || latestPrefsRef.current[key] === optimistic[key]) {
+              (rolledBack as Record<string, unknown>)[key] = prevSnapshot[key];
+            }
+          }
+          latestPrefsRef.current = rolledBack;
+          setPrefs(rolledBack);
+          setNotice({ tone: 'error', text: describeSettingsError(err, 'save') });
+        } finally {
+          if (mountedRef.current) {
+            setPendingSaves((count) => Math.max(0, count - 1));
+          }
+        }
+      });
   };
 
   const handleRequestPermission = async () => {
     const granted = await requestNativeNotificationPermissions();
     const updated = await getNativeNotificationStatus();
     setNativeStatus(updated);
-    setNotice(
-      granted
+    setNotice({
+      tone: granted ? 'success' : 'info',
+      text: granted
         ? 'Notification permission granted.'
         : 'Notifications are currently blocked. Open Android settings below to allow FAMS alerts.',
-    );
+    });
   };
 
   const handleSendTest = async () => {
     await sendNativeTestNotification();
-    setNotice('Test notification sent.');
+    setNotice({ tone: 'info', text: 'Test notification sent.' });
   };
 
   const handleSyncNow = async () => {
     await triggerNativeNotificationSync();
     await loadAll();
-    setNotice('Sync requested.');
+    setNotice({ tone: 'info', text: 'Sync requested.' });
   };
 
   const handleMarkAllRead = async () => {
@@ -183,6 +292,21 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
     { key: 'deadlinesEnabled', label: 'Deadlines', description: 'Exams, assignments, CA reminders, resits, and morning planner' },
     { key: 'systemEnabled', label: 'System', description: 'App updates, backups, storage, AI status, and sign-in notices' },
   ];
+
+  const renderNoticeBanner = (state: NoticeState | null) => {
+    if (!state) return null;
+    const toneClasses =
+      state.tone === 'error'
+        ? 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200'
+        : state.tone === 'success'
+          ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
+          : 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200';
+    return (
+      <div className={`mt-4 rounded-xl border px-3.5 py-2.5 text-xs ${toneClasses}`}>
+        {state.text}
+      </div>
+    );
+  };
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
@@ -216,11 +340,21 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
         </div>
       </div>
 
-      {notice && (
-        <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
-          {notice}
+      {loadError && (
+        <div className="mt-4 flex flex-col gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200 sm:flex-row sm:items-center sm:justify-between">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            disabled={loading}
+            className="shrink-0 self-start rounded-lg border border-red-300 bg-white px-2.5 py-1 font-medium text-red-800 hover:bg-red-100 disabled:opacity-60 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200 sm:self-auto"
+          >
+            Retry
+          </button>
         </div>
       )}
+
+      {renderNoticeBanner(notice)}
 
       {/* Sync summary */}
       <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-3.5 text-xs dark:bg-slate-950/60 sm:grid-cols-2">
@@ -329,8 +463,7 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
             <input
               type="checkbox"
               checked={prefs[row.key]}
-              disabled={saving}
-              onChange={(e) => void updatePref({ [row.key]: e.target.checked })}
+              onChange={(e) => updatePref({ [row.key]: e.target.checked })}
               className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
             />
           </label>
@@ -349,8 +482,7 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
           <input
             type="checkbox"
             checked={prefs.quietHoursEnabled}
-            disabled={saving}
-            onChange={(e) => void updatePref({ quietHoursEnabled: e.target.checked })}
+            onChange={(e) => updatePref({ quietHoursEnabled: e.target.checked })}
             className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
           />
         </label>
@@ -360,8 +492,20 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
               From
               <input
                 type="time"
-                value={prefs.quietStart}
-                onChange={(e) => void updatePref({ quietStart: e.target.value })}
+                value={quietStartDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setQuietStartDraft(raw);
+                  const normalized = normalizeClientHhmm(raw);
+                  if (normalized && normalized !== latestPrefsRef.current.quietStart) {
+                    updatePref({ quietStart: normalized });
+                  }
+                }}
+                onBlur={() => {
+                  if (!normalizeClientHhmm(quietStartDraft)) {
+                    setQuietStartDraft(latestPrefsRef.current.quietStart);
+                  }
+                }}
                 className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
               />
             </label>
@@ -369,8 +513,20 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
               To
               <input
                 type="time"
-                value={prefs.quietEnd}
-                onChange={(e) => void updatePref({ quietEnd: e.target.value })}
+                value={quietEndDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setQuietEndDraft(raw);
+                  const normalized = normalizeClientHhmm(raw);
+                  if (normalized && normalized !== latestPrefsRef.current.quietEnd) {
+                    updatePref({ quietEnd: normalized });
+                  }
+                }}
+                onBlur={() => {
+                  if (!normalizeClientHhmm(quietEndDraft)) {
+                    setQuietEndDraft(latestPrefsRef.current.quietEnd);
+                  }
+                }}
                 className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-950"
               />
             </label>
@@ -395,8 +551,7 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
               <input
                 type="checkbox"
                 checked={prefs.autoReturnTimeEnabled}
-                disabled={saving}
-                onChange={(e) => void updatePref({ autoReturnTimeEnabled: e.target.checked })}
+                onChange={(e) => updatePref({ autoReturnTimeEnabled: e.target.checked })}
                 className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
               />
             </label>
@@ -414,9 +569,8 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
               <input
                 type="checkbox"
                 checked={prefs.alarmSoundMode === 'alarm'}
-                disabled={saving}
                 onChange={(e) =>
-                  void updatePref({ alarmSoundMode: e.target.checked ? 'alarm' : 'notification' })
+                  updatePref({ alarmSoundMode: e.target.checked ? 'alarm' : 'notification' })
                 }
                 className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
               />
@@ -437,8 +591,7 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
             <input
               type="checkbox"
               checked={prefs.dailyStudySummaryEnabled}
-              disabled={saving}
-              onChange={(e) => void updatePref({ dailyStudySummaryEnabled: e.target.checked })}
+              onChange={(e) => updatePref({ dailyStudySummaryEnabled: e.target.checked })}
               className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
             />
           </label>
@@ -457,12 +610,24 @@ export function NotificationSettingsCard({ user, onNavigate }: NotificationSetti
           <input
             type="checkbox"
             checked={prefs.instantModeEnabled}
-            disabled={saving}
-            onChange={(e) => void updatePref({ instantModeEnabled: e.target.checked })}
+            onChange={(e) => updatePref({ instantModeEnabled: e.target.checked })}
             className="h-5 w-5 rounded border-slate-300 accent-[#0F2942]"
           />
         </label>
       </div>
+
+      {saving && (
+        <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+          Saving notification settings…
+        </p>
+      )}
+
+      {!saving && notice && renderNoticeBanner(notice)}
+      {!saving && !notice && !prefsLoaded && loadError && (
+        <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+          {loadError}
+        </div>
+      )}
 
       {/* Overflow inbox */}
       <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">

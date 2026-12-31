@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import type pg from 'pg';
+import { createApp } from '../server/app.js';
+import { hashSessionToken } from '../server/modules/auth/session.js';
+import { createStorageHandle } from '../server/modules/results/storage.js';
 import { applyAndroidNotificationsConfig } from '../scripts/android-notifications-config.mjs';
 import {
   DEFAULT_APP_NOTIFICATION_PREFERENCES,
@@ -42,6 +47,7 @@ import {
   getDoualaClockParts,
   isEventAllowedForRecipient,
   isWithinQuietHours,
+  normalizeHhmm,
   planNotificationDeliveryBatch,
   redactMarksAndGpa,
   type FeedNotificationItem,
@@ -780,3 +786,165 @@ describe('Phase 5: Auto Return Time (Android app only, no GPS)', () => {
     );
   });
 });
+
+describe('Capacitor notification preferences API round-trip & time normalization', () => {
+  it('normalizes HH:MM, H:MM, and HH:MM:SS formats cleanly and rejects invalid times', () => {
+    assert.equal(normalizeHhmm('22:00'), '22:00');
+    assert.equal(normalizeHhmm('7:05'), '07:05');
+    assert.equal(normalizeHhmm('21:30:00'), '21:30');
+    assert.equal(normalizeHhmm(''), null);
+    assert.equal(normalizeHhmm('25:00'), null);
+    assert.equal(normalizeHhmm('12:75'), null);
+  });
+
+  it('persists toggles and quiet hours (including HH:MM:SS) over Capacitor CORS + Bearer auth', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fams-prefs-test-'));
+    const rawToken = 'capacitor-test-token-with-at-least-thirty-two-chars';
+    const tokenHash = hashSessionToken(rawToken);
+    const prefsByUser = new Map<string, Record<string, unknown>>();
+
+    const fakePool = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('FROM sessions s') && sql.includes('INNER JOIN users u')) {
+          if (params[0] !== tokenHash) return { rows: [] };
+          return {
+            rows: [
+              {
+                session_id: 'sess-1',
+                session_expires_at: new Date(Date.now() + 3600_000),
+                user_id: 'parent-1',
+                username: 'parent1',
+                display_name: 'Parent One',
+                role: 'parent',
+                is_active: true,
+                must_change_password: false,
+                created_at: new Date(),
+                updated_at: new Date(),
+                last_login_at: new Date(),
+              },
+            ],
+          };
+        }
+        if (sql.includes('FROM app_notification_preferences')) {
+          const existing = prefsByUser.get(String(params[0]));
+          return { rows: existing ? [existing] : [] };
+        }
+        if (sql.includes('INSERT INTO app_notification_preferences')) {
+          const [
+            userId,
+            studyAlarmsEnabled,
+            resultsEnabled,
+            parentActivityEnabled,
+            achievementsEnabled,
+            deadlinesEnabled,
+            systemEnabled,
+            quietHoursEnabled,
+            quietStart,
+            quietEnd,
+            alarmSoundMode,
+            dailyStudySummaryEnabled,
+            instantModeEnabled,
+            autoReturnTimeEnabled,
+          ] = params;
+          const row = {
+            study_alarms_enabled: studyAlarmsEnabled,
+            results_enabled: resultsEnabled,
+            parent_activity_enabled: parentActivityEnabled,
+            achievements_enabled: achievementsEnabled,
+            deadlines_enabled: deadlinesEnabled,
+            system_enabled: systemEnabled,
+            quiet_hours_enabled: quietHoursEnabled,
+            quiet_start: String(quietStart).padEnd(5, ' '),
+            quiet_end: String(quietEnd).padEnd(5, ' '),
+            alarm_sound_mode: alarmSoundMode,
+            daily_study_summary_enabled: dailyStudySummaryEnabled,
+            instant_mode_enabled: instantModeEnabled,
+            auto_return_time_enabled: autoReturnTimeEnabled,
+            updated_at: new Date(),
+          };
+          prefsByUser.set(String(userId), row);
+          return { rows: [row] };
+        }
+        return { rows: [] };
+      },
+    } as unknown as pg.Pool;
+
+    const app = createApp({
+      pool: fakePool,
+      storage: createStorageHandle(tmpDir),
+      staticDir: path.join(tmpDir, 'nonexistent-dist'),
+      sessionCookieName: 'fams_session',
+      sessionTtlHours: 24,
+      loginRateLimitWindowMs: 60_000,
+      loginRateLimitMaxAttempts: 5,
+    });
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const capHeaders = {
+        Origin: 'https://localhost',
+        Authorization: `Bearer ${rawToken}`,
+        'X-Fams-Client': 'capacitor',
+      };
+
+      // Preflight OPTIONS check
+      const optRes = await fetch(`${baseUrl}/api/app/notifications/preferences`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://localhost',
+          'Access-Control-Request-Method': 'PUT',
+          'Access-Control-Request-Headers': 'Authorization, Content-Type, X-Fams-Client',
+        },
+      });
+      assert.equal(optRes.status, 204);
+      assert.equal(optRes.headers.get('access-control-allow-origin'), 'https://localhost');
+
+      // Initial GET returns defaults
+      const get1 = await fetch(`${baseUrl}/api/app/notifications/preferences`, {
+        headers: capHeaders,
+      });
+      assert.equal(get1.status, 200);
+      const body1 = (await get1.json()) as { preferences: typeof DEFAULT_APP_NOTIFICATION_PREFERENCES };
+      assert.equal(body1.preferences.dailyStudySummaryEnabled, true);
+      assert.equal(body1.preferences.instantModeEnabled, false);
+
+      // PUT toggles + Android WebView HH:MM:SS quiet hours
+      const put1 = await fetch(`${baseUrl}/api/app/notifications/preferences`, {
+        method: 'PUT',
+        headers: { ...capHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dailyStudySummaryEnabled: false,
+          instantModeEnabled: true,
+          quietStart: '21:30:00',
+          quietEnd: '7:15',
+        }),
+      });
+      assert.equal(put1.status, 200);
+      const putBody = (await put1.json()) as { preferences: typeof DEFAULT_APP_NOTIFICATION_PREFERENCES };
+      assert.equal(putBody.preferences.dailyStudySummaryEnabled, false);
+      assert.equal(putBody.preferences.instantModeEnabled, true);
+      assert.equal(putBody.preferences.quietStart, '21:30');
+      assert.equal(putBody.preferences.quietEnd, '07:15');
+
+      // Subsequent GET returns persisted state
+      const get2 = await fetch(`${baseUrl}/api/app/notifications/preferences`, {
+        headers: capHeaders,
+      });
+      assert.equal(get2.status, 200);
+      const body2 = (await get2.json()) as { preferences: typeof DEFAULT_APP_NOTIFICATION_PREFERENCES };
+      assert.equal(body2.preferences.dailyStudySummaryEnabled, false);
+      assert.equal(body2.preferences.instantModeEnabled, true);
+      assert.equal(body2.preferences.quietStart, '21:30');
+      assert.equal(body2.preferences.quietEnd, '07:15');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+

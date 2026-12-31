@@ -44,7 +44,7 @@ import {
   buildWrappedUnlockedForStudent,
   getDoualaClockParts,
   isEventAllowedForRecipient,
-  isValidHhmm,
+  normalizeHhmm,
   planNotificationDeliveryBatch,
   redactMarksAndGpa,
   type AppNotificationChannel,
@@ -251,10 +251,10 @@ export async function updateAppNotificationPreferences(
   patch: Partial<Omit<AppNotificationPreferencesDTO, 'updatedAt'>>,
 ): Promise<AppNotificationPreferencesDTO> {
   const current = await getAppNotificationPreferences(pool, userId);
-  const nextQuietStart =
-    patch.quietStart && isValidHhmm(patch.quietStart) ? patch.quietStart : current.quietStart;
-  const nextQuietEnd =
-    patch.quietEnd && isValidHhmm(patch.quietEnd) ? patch.quietEnd : current.quietEnd;
+  const normalizedStart = patch.quietStart ? normalizeHhmm(patch.quietStart) : null;
+  const normalizedEnd = patch.quietEnd ? normalizeHhmm(patch.quietEnd) : null;
+  const nextQuietStart = normalizedStart ?? current.quietStart;
+  const nextQuietEnd = normalizedEnd ?? current.quietEnd;
 
   const next = {
     studyAlarmsEnabled: patch.studyAlarmsEnabled ?? current.studyAlarmsEnabled,
